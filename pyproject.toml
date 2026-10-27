@@ -7,7 +7,7 @@ name = "chronix"
 version = "0.1.0"
 description = "Hybrid CLI tool for organizing daily tasks from multiple platforms"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "pydantic>=2.0.0",
     "google-auth>=2.0.0",
