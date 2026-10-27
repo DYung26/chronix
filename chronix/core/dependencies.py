@@ -2,6 +2,7 @@
 
 from typing import Optional
 from collections import defaultdict, deque
+from dataclasses import dataclass
 
 from chronix.core.models import Task
 
@@ -103,6 +104,65 @@ class DependencyValidator:
         for task in tasks:
             if task.ref and task.ref not in visited:
                 dfs(task.ref, [])
+
+
+@dataclass(frozen=True)
+class DependencyGraphNode:
+    """A task and its computed dependency-graph metadata."""
+
+    task: Task
+    blockers: tuple[str, ...]
+    downstream_count: int
+    status: str
+
+
+@dataclass(frozen=True)
+class DependencyGraph:
+    """Computed global dependency graph; task metadata remains the source of truth."""
+
+    nodes: tuple[DependencyGraphNode, ...]
+    edges: tuple[tuple[str, str], ...]
+
+
+def build_dependency_graph(tasks: list[Task]) -> DependencyGraph:
+    """Validate and summarize dependencies across the complete supplied task set.
+
+    References are global within this collection, not scoped to project/source.
+    Completed prerequisites remain valid references but no longer block work.
+    """
+    DependencyValidator().validate(tasks)
+    ref_to_task = {task.ref: task for task in tasks if task.ref}
+    dependents: dict[str, set[str]] = defaultdict(set)
+    edges: list[tuple[str, str]] = []
+    for task in tasks:
+        if not task.ref:
+            continue
+        for dep_ref in task.depends_on:
+            edges.append((dep_ref, task.ref))
+            dependents[dep_ref].add(task.ref)
+
+    def downstream(ref: str) -> set[str]:
+        seen: set[str] = set()
+        stack = list(dependents.get(ref, ()))
+        while stack:
+            current = stack.pop()
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(dependents.get(current, ()))
+        return seen
+
+    nodes = []
+    for task in tasks:
+        blockers = tuple(dep_ref for dep_ref in task.depends_on if not ref_to_task[dep_ref].completed)
+        status = "completed" if task.completed else ("blocked" if blockers else "ready")
+        nodes.append(DependencyGraphNode(
+            task=task,
+            blockers=blockers,
+            downstream_count=len(downstream(task.ref)) if task.ref else 0,
+            status=status,
+        ))
+    return DependencyGraph(nodes=tuple(nodes), edges=tuple(edges))
 
 
 class DependencyResolver:

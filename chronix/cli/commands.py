@@ -1458,6 +1458,54 @@ def blocks_command(args: list[str]) -> int:
     return 0
 
 
+
+def deps_command(args: list[str]) -> int:
+    """Show the global task dependency graph and current blockers."""
+    from chronix.core.dependencies import build_dependency_graph
+
+    if not _context.projects:
+        print_error("No projects loaded. Run 'sync' first.")
+        return 1
+    if len(args) > 1:
+        print_error("Usage: deps [ref]")
+        return 1
+
+    aggregator = TaskAggregator()
+    aggregated = aggregator.aggregate(_context.projects)
+    try:
+        tasks = aggregator.get_task_pool(aggregated)
+        graph = build_dependency_graph(tasks)
+    except ValueError as exc:
+        print_error(str(exc))
+        return 1
+
+    ref_filter = args[0] if args else None
+    nodes = [node for node in graph.nodes if ref_filter is None or node.task.ref == ref_filter]
+    if ref_filter and not nodes:
+        print_error(f"No task found with ref '{ref_filter}'.")
+        return 1
+
+    console.print("\n[bold]Global task dependency graph[/bold]")
+    console.print("[dim]Edges point from prerequisite to dependent. Completed prerequisites do not block.[/dim]\n")
+    for node in nodes:
+        task = node.task
+        ref = task.ref or f"id:{task.id or 'unassigned'}"
+        status_style = {"ready": "green", "blocked": "yellow", "completed": "dim"}[node.status]
+        console.print(f"[cyan]{ref}[/cyan] — {task.title} [{status_style}]{node.status}[/{status_style}]")
+        console.print(f"  [dim]Project: {task.project or 'Unknown'} | Downstream: {node.downstream_count}[/dim]")
+        if node.blockers:
+            console.print(f"  [yellow]Blocked by: {', '.join(node.blockers)}[/yellow]")
+        for prerequisite, dependent in graph.edges:
+            if dependent == task.ref:
+                console.print(f"  [dim]← {prerequisite}[/dim]")
+        for prerequisite, dependent in graph.edges:
+            if prerequisite == task.ref:
+                console.print(f"  [dim]→ {dependent}[/dim]")
+    console.print(f"\n[dim]{len(graph.nodes)} tasks · {len(graph.edges)} dependencies · "
+                  f"{sum(node.status == 'blocked' for node in graph.nodes)} blocked[/dim]")
+    return 0
+
+
 def help_command(args: list[str]) -> int:
     """
     Help command: Show available commands.
@@ -1476,6 +1524,7 @@ def help_command(args: list[str]) -> int:
         ("conflicts", "Show tasks that disagree across sources, excluded from scheduling until resolved"),
         ("deadline <task_id> <ISO|-> [--user] [--source <name>]", "Set external deadline; --user sets user deadline instead"),
         ("deadlines <task_id>|--source <name>|--all [--dry-run]", "Backfill deadline_computed (exactly one scope required)"),
+        ("deps [ref]", "Show global task dependencies, blockers, and downstream impact"),
         ("delete [<task_id>] [--source <name>]", "Delete a task; run with no args to be prompted and confirm"),
         ("projects", "List all configured projects and their source(s)"),
         ("project <name> [--page N] [--per-page N] [--status s]", "Show a project's task list, paginated"),

@@ -105,10 +105,13 @@ Available commands:
 - `sync` - Fetch and parse all configured projects
 - `sync <name> [name ...]` - Sync one or more specific projects
 - `today` - Display today's complete schedule
+- `deps [ref]` - Inspect the global dependency graph, blockers, and downstream impact
 - `explain <task_id>` - Show detailed information about a specific task
 - `clear` or `cls` - Clear the terminal screen
 - `help` - Show available commands
 - `exit` or `quit` - Exit the REPL
+
+Use `deps` to inspect the global dependency graph. Each task reports its project, ready/blocked/completed status, immediate blockers, and number of downstream tasks it unlocks. `deps <ref>` focuses on one task. The graph is computed from task metadata and does not maintain a second copy of dependency state. Completed prerequisites remain valid references and no longer block dependents. In the dual-timeline view, dependency-connected tasks are kept on the same timeline so independent scheduling cannot violate their ordering.
 
 **REPL Features**:
 - Command history: Use UP/DOWN arrows to navigate previous commands
@@ -157,7 +160,7 @@ Each Google Docs document must contain a special identifier line in each tab tha
 TASKS ::: duration; external_deadline; user_deadline; ref; depends; mode
 ```
 
-**Important**: This identifier line must be a checkbox item, but is NOT treated as a task itself.
+**Important**: This identifier line must be a checkbox item, but is NOT treated as a task itself. `ref` values identify tasks globally across the complete configured backlog, not just within one document or project. `depends` (or the legacy `depends=` alias) lists prerequisite refs separated by commas. Every dependency must resolve to exactly one task in the global backlog; duplicate refs, unknown refs, self-dependencies, and cycles are validation errors.
 
 ### Task Format
 

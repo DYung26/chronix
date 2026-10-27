@@ -23,6 +23,7 @@ from chronix.cli.commands import (
     schedule_command,
     explain_command,
     conflicts_command,
+    deps_command,
     help_command,
     update_command,
     rename_command,
@@ -46,7 +47,7 @@ from chronix.cli.highlighting import ChronixCommandLexer, chronix_style
 # Commands that read from `_context` and need it populated before running.
 # The REPL syncs once at startup and keeps `_context` warm for the session;
 # one-shot invocations start cold every time and must sync on demand.
-_FULL_CONTEXT_COMMANDS = frozenset({"today", "schedule", "calendar", "explain", "deadlines", "conflicts"})
+_FULL_CONTEXT_COMMANDS = frozenset({"today", "schedule", "calendar", "explain", "deadlines", "conflicts", "deps"})
 _TASK_LOOKUP_COMMANDS = frozenset({"done", "pause", "resume"})
 # Commands whose interactive (no-args) form prompts for a task_id and then
 # looks it up in `_context`. In the REPL this is fine (context is warm from
@@ -95,6 +96,7 @@ class ChronixShell:
             'schedule': schedule_command,
             'explain': explain_command,
             'conflicts': conflicts_command,
+            'deps': deps_command,
             'config': config_command,
             'update': update_command,
             'rename': rename_command,

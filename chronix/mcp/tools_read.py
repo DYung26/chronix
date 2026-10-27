@@ -13,6 +13,7 @@ from chronix.cli import commands as cli_commands
 from chronix.cli.commands import _context, _configured_tz
 from chronix.cli.sync_helpers import _sync_single_source_with_retries
 from chronix.core.aggregation import TaskAggregator
+from chronix.core.dependencies import build_dependency_graph
 from chronix.core.deadline_backfill import compute_backlog_deadlines
 from chronix.mcp.errors import command_error, not_found_error, validation_error
 from chronix.mcp.serializers import (
@@ -273,6 +274,53 @@ def schedule(
         })
 
     return {"ok": True, "days": days_out}
+
+
+
+def dependency_graph(ref: Optional[str] = None) -> dict[str, Any]:
+    """Return the global task dependency graph, including blockers and downstream impact."""
+    context_error = _ensure_context(require_all=True)
+    if context_error is not None:
+        return context_error
+
+    try:
+        aggregator = TaskAggregator()
+        aggregated = aggregator.aggregate(_context.projects)
+        tasks = aggregator.get_task_pool(aggregated)
+        graph = build_dependency_graph(tasks)
+    except Exception as exc:
+        return validation_error(f"Dependency graph could not be built: {exc}")
+
+    nodes = [node for node in graph.nodes if ref is None or node.task.ref == ref]
+    if ref is not None and not nodes:
+        return not_found_error("task_ref", ref)
+    return {
+        "ok": True,
+        "scope": "all_configured_projects",
+        "nodes": [
+            {
+                "ref": node.task.ref,
+                "id": node.task.id,
+                "title": node.task.title,
+                "project": node.task.project,
+                "completed": node.task.completed,
+                "status": node.status,
+                "blockers": list(node.blockers),
+                "downstream_count": node.downstream_count,
+            }
+            for node in nodes
+        ],
+        "edges": [
+            {"from": source, "to": target}
+            for source, target in graph.edges
+            if ref is None or source == ref or target == ref
+        ],
+        "summary": {
+            "task_count": len(graph.nodes),
+            "dependency_count": len(graph.edges),
+            "blocked_count": sum(node.status == "blocked" for node in graph.nodes),
+        },
+    }
 
 
 def explain(task_id: str) -> dict[str, Any]:

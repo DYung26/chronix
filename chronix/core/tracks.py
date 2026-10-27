@@ -20,7 +20,7 @@ continue to operate independently within each track.
 """
 
 from datetime import timedelta
-from typing import Literal
+from typing import Literal, Optional
 
 from chronix.core.models import Task, AUTO_SECONDARY_ATOMIC_THRESHOLD_MINUTES
 
@@ -65,17 +65,56 @@ def resolve_track(task: Task) -> Track:
 
 
 def partition_by_track(tasks: list[Task]) -> tuple[list[Task], list[Task]]:
-    """Split a task list into (primary_tasks, secondary_tasks) via resolve_track.
+    """Split tasks into timelines without splitting dependency chains.
 
-    Order within each returned list is preserved from the input, so callers
-    that pass an already-sorted pool (e.g. TaskAggregator.get_task_pool) get
-    two sorted sublists back.
+    Each dependent inherits the effective timeline of its first prerequisite.
+    Timelines are scheduled independently, so splitting a dependency chain
+    would otherwise allow a dependent to overlap its prerequisite. Root tasks
+    retain their normal explicit/automatic track assignment. Input order is
+    preserved within each output.
     """
+    by_ref = {task.ref: task for task in tasks if task.ref}
+    parent = {id(task): id(task) for task in tasks}
+
+    def find(key: int) -> int:
+        while parent[key] != key:
+            parent[key] = parent[parent[key]]
+            key = parent[key]
+        return key
+
+    def union(left: Task, right: Task) -> None:
+        left_root, right_root = find(id(left)), find(id(right))
+        if left_root != right_root:
+            parent[right_root] = left_root
+
+    # Every dependency edge belongs to one scheduling component. This also
+    # handles fan-in: prerequisites on different tracks are consolidated.
+    for task in tasks:
+        for dep_ref in task.depends_on:
+            prerequisite = by_ref.get(dep_ref)
+            if prerequisite is not None:
+                union(task, prerequisite)
+
+    component_track: dict[int, Track] = {}
+
+    def first_root(task: Task, seen: Optional[set[int]] = None) -> Task:
+        seen = set() if seen is None else seen
+        if id(task) in seen:
+            return task
+        seen.add(id(task))
+        prerequisite = next((by_ref[ref] for ref in task.depends_on if ref in by_ref), None)
+        return first_root(prerequisite, seen) if prerequisite is not None else task
+
+    # Resolve dependent components before standalone roots so the first
+    # declared prerequisite determines the track for fan-in chains.
+    ordered_for_track = [task for task in tasks if task.depends_on]
+    ordered_for_track.extend(task for task in tasks if not task.depends_on)
+    for task in ordered_for_track:
+        root_task = first_root(task)
+        component_track.setdefault(find(id(task)), resolve_track(root_task))
+
     primary: list[Task] = []
     secondary: list[Task] = []
     for task in tasks:
-        if resolve_track(task) == "secondary":
-            secondary.append(task)
-        else:
-            primary.append(task)
+        (secondary if component_track[find(id(task))] == "secondary" else primary).append(task)
     return primary, secondary

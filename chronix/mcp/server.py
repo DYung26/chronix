@@ -29,7 +29,7 @@ chronix manages tasks synced from Google Docs and schedules them against
 configured work hours, breaks, sleep, and meetings.
 
 The server keeps synced state in memory for the whole session when the MCP
-client preserves it. `today`, `schedule`, and `explain` automatically sync
+client preserves it. `today`, `schedule`, `explain`, and `dependency_graph` automatically sync
 the full configured backlog when their context is cold; `project` syncs only
 the requested project. `deadlines_preview` also establishes the full
 backlog automatically. An explicit `sync` remains useful to refresh data
@@ -50,6 +50,7 @@ mcp.tool()(tools_read.sync)
 mcp.tool()(tools_read.today)
 mcp.tool()(tools_read.schedule)
 mcp.tool()(tools_read.explain)
+mcp.tool()(tools_read.dependency_graph)
 mcp.tool()(tools_read.projects)
 mcp.tool()(tools_read.project)
 mcp.tool()(tools_read.tabs)
