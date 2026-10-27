@@ -1524,7 +1524,7 @@ def help_command(args: list[str]) -> int:
         ("conflicts", "Show tasks that disagree across sources, excluded from scheduling until resolved"),
         ("deadline <task_id> <ISO|-> [--user] [--source <name>]", "Set external deadline; --user sets user deadline instead"),
         ("deadlines <task_id>|--source <name>|--all [--dry-run]", "Backfill deadline_computed (exactly one scope required)"),
-        ("deps [ref]", "Show global task dependencies, blockers, and downstream impact"),
+        ("deps \\[ref]", "Show global task dependencies, blockers, and downstream impact"),
         ("delete [<task_id>] [--source <name>]", "Delete a task; run with no args to be prompted and confirm"),
         ("projects", "List all configured projects and their source(s)"),
         ("project <name> [--page N] [--per-page N] [--status s]", "Show a project's task list, paginated"),
