@@ -278,7 +278,7 @@ def schedule(
 
 
 def dependency_graph(ref: Optional[str] = None) -> dict[str, Any]:
-    """Return the global task dependency graph, including blockers and downstream impact."""
+    """Return dependency-connected tasks, blockers, and downstream impact. Filter by ref or fallback id key."""
     context_error = _ensure_context(require_all=True)
     if context_error is not None:
         return context_error
@@ -291,7 +291,13 @@ def dependency_graph(ref: Optional[str] = None) -> dict[str, Any]:
     except Exception as exc:
         return validation_error(f"Dependency graph could not be built: {exc}")
 
-    nodes = [node for node in graph.nodes if ref is None or node.task.ref == ref]
+    if ref is None:
+        nodes = [
+            node for node in graph.nodes
+            if node.task.depends_on or node.downstream_count > 0
+        ]
+    else:
+        nodes = [node for node in graph.nodes if node.task.ref == ref or node.key == ref]
     if ref is not None and not nodes:
         return not_found_error("task_ref", ref)
     return {
@@ -300,6 +306,7 @@ def dependency_graph(ref: Optional[str] = None) -> dict[str, Any]:
         "nodes": [
             {
                 "ref": node.task.ref,
+                "key": node.key,
                 "id": node.task.id,
                 "title": node.task.title,
                 "project": node.task.project,
@@ -317,6 +324,14 @@ def dependency_graph(ref: Optional[str] = None) -> dict[str, Any]:
         ],
         "summary": {
             "task_count": len(graph.nodes),
+            "connected_task_count": sum(
+                bool(node.task.depends_on or node.downstream_count > 0)
+                for node in graph.nodes
+            ),
+            "isolated_task_count": sum(
+                not (node.task.depends_on or node.downstream_count > 0)
+                for node in graph.nodes
+            ),
             "dependency_count": len(graph.edges),
             "blocked_count": sum(node.status == "blocked" for node in graph.nodes),
         },

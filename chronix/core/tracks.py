@@ -67,11 +67,12 @@ def resolve_track(task: Task) -> Track:
 def partition_by_track(tasks: list[Task]) -> tuple[list[Task], list[Task]]:
     """Split tasks into timelines without splitting dependency chains.
 
-    Each dependent inherits the effective timeline of its first prerequisite.
-    Timelines are scheduled independently, so splitting a dependency chain
-    would otherwise allow a dependent to overlap its prerequisite. Root tasks
-    retain their normal explicit/automatic track assignment. Input order is
-    preserved within each output.
+    Dependency-connected tasks stay on one timeline because timelines are
+    scheduled independently. A single explicit track assignment governs the
+    component; conflicting explicit assignments raise ValueError rather than
+    silently overriding a task's setting. Components without explicit
+    assignments inherit the first prerequisite root's automatic track. Input
+    order is preserved within each output.
     """
     by_ref = {task.ref: task for task in tasks if task.ref}
     parent = {id(task): id(task) for task in tasks}
@@ -96,6 +97,24 @@ def partition_by_track(tasks: list[Task]) -> tuple[list[Task], list[Task]]:
                 union(task, prerequisite)
 
     component_track: dict[int, Track] = {}
+    component_members: dict[int, list[Task]] = {}
+    for task in tasks:
+        component_members.setdefault(find(id(task)), []).append(task)
+
+    explicit_component_track: dict[int, Track] = {}
+    for component, members in component_members.items():
+        explicit = {task.track for task in members if task.track != "auto"}
+        if len(explicit) > 1:
+            assignments = ", ".join(
+                f"{task.ref or task.id or task.title}={task.track}"
+                for task in members if task.track != "auto"
+            )
+            raise ValueError(
+                "Dependency-connected tasks have conflicting explicit tracks: "
+                f"{assignments}. Set them to the same track before scheduling."
+            )
+        if explicit:
+            explicit_component_track[component] = next(iter(explicit))
 
     def first_root(task: Task, seen: Optional[set[int]] = None) -> Task:
         seen = set() if seen is None else seen
@@ -105,13 +124,19 @@ def partition_by_track(tasks: list[Task]) -> tuple[list[Task], list[Task]]:
         prerequisite = next((by_ref[ref] for ref in task.depends_on if ref in by_ref), None)
         return first_root(prerequisite, seen) if prerequisite is not None else task
 
-    # Resolve dependent components before standalone roots so the first
-    # declared prerequisite determines the track for fan-in chains.
+    # Explicit track assignments are respected across a dependency-connected
+    # component. Components with no explicit assignment inherit the effective
+    # track of the first prerequisite root (or their own auto track).
     ordered_for_track = [task for task in tasks if task.depends_on]
     ordered_for_track.extend(task for task in tasks if not task.depends_on)
     for task in ordered_for_track:
-        root_task = first_root(task)
-        component_track.setdefault(find(id(task)), resolve_track(root_task))
+        component = find(id(task))
+        if component in component_track:
+            continue
+        if component in explicit_component_track:
+            component_track[component] = explicit_component_track[component]
+        else:
+            component_track[component] = resolve_track(first_root(task))
 
     primary: list[Task] = []
     secondary: list[Task] = []

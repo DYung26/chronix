@@ -111,7 +111,7 @@ Available commands:
 - `help` - Show available commands
 - `exit` or `quit` - Exit the REPL
 
-Use `deps` to inspect the global dependency graph. Each task reports its project, ready/blocked/completed status, immediate blockers, and number of downstream tasks it unlocks. `deps <ref>` focuses on one task. The graph is computed from task metadata and does not maintain a second copy of dependency state. Completed prerequisites remain valid references and no longer block dependents. In the dual-timeline view, dependency-connected tasks are kept on the same timeline so independent scheduling cannot violate their ordering.
+Use `deps` to inspect the global dependency graph. By default, it shows only tasks connected by dependencies and hides independent tasks so they do not bury the useful graph. Each task reports its project, ready/blocked/completed status, immediate blockers, direct dependents, and number of downstream tasks it unlocks. `deps <ref>` (or `deps id:<task_id>` for a task without a ref) focuses on one task. The graph is computed from task metadata and does not maintain a second copy of dependency state. Completed prerequisites remain valid references and no longer block dependents. In the dual-timeline view, dependency-connected tasks are kept on the same timeline so independent scheduling cannot violate their ordering. If tasks in one dependency chain have conflicting explicit track=primary and track=secondary assignments, scheduling reports the conflict instead of silently overriding either assignment.
 
 **REPL Features**:
 - Command history: Use UP/DOWN arrows to navigate previous commands

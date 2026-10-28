@@ -111,6 +111,7 @@ class DependencyGraphNode:
     """A task and its computed dependency-graph metadata."""
 
     task: Task
+    key: str
     blockers: tuple[str, ...]
     downstream_count: int
     status: str
@@ -132,14 +133,17 @@ def build_dependency_graph(tasks: list[Task]) -> DependencyGraph:
     """
     DependencyValidator().validate(tasks)
     ref_to_task = {task.ref: task for task in tasks if task.ref}
+    task_keys = {}
+    for index, task in enumerate(tasks):
+        fallback_id = task.id or f"unassigned-{index + 1}"
+        task_keys[id(task)] = task.ref or f"id:{fallback_id}"
     dependents: dict[str, set[str]] = defaultdict(set)
     edges: list[tuple[str, str]] = []
     for task in tasks:
-        if not task.ref:
-            continue
-        for dep_ref in task.depends_on:
-            edges.append((dep_ref, task.ref))
-            dependents[dep_ref].add(task.ref)
+        task_key = task_keys[id(task)]
+        for dep_ref in dict.fromkeys(task.depends_on):
+            edges.append((dep_ref, task_key))
+            dependents[dep_ref].add(task_key)
 
     def downstream(ref: str) -> set[str]:
         seen: set[str] = set()
@@ -154,12 +158,17 @@ def build_dependency_graph(tasks: list[Task]) -> DependencyGraph:
 
     nodes = []
     for task in tasks:
-        blockers = tuple(dep_ref for dep_ref in task.depends_on if not ref_to_task[dep_ref].completed)
+        blockers = tuple(
+            dep_ref for dep_ref in dict.fromkeys(task.depends_on)
+            if not ref_to_task[dep_ref].completed
+        )
         status = "completed" if task.completed else ("blocked" if blockers else "ready")
+        task_key = task_keys[id(task)]
         nodes.append(DependencyGraphNode(
             task=task,
+            key=task_key,
             blockers=blockers,
-            downstream_count=len(downstream(task.ref)) if task.ref else 0,
+            downstream_count=len(downstream(task_key)),
             status=status,
         ))
     return DependencyGraph(nodes=tuple(nodes), edges=tuple(edges))

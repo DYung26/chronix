@@ -5,6 +5,7 @@ from typing import Optional
 from pathlib import Path
 import json
 from zoneinfo import ZoneInfo
+from rich.markup import escape
 
 from chronix.integrations.google_docs.client import GoogleDocsClient
 from chronix.integrations.google_docs.parser import GoogleDocsParser
@@ -1480,29 +1481,55 @@ def deps_command(args: list[str]) -> int:
         return 1
 
     ref_filter = args[0] if args else None
-    nodes = [node for node in graph.nodes if ref_filter is None or node.task.ref == ref_filter]
-    if ref_filter and not nodes:
-        print_error(f"No task found with ref '{ref_filter}'.")
+    if ref_filter is None:
+        # Isolated tasks add noise without contributing to the dependency graph.
+        # Keep the default view focused on tasks that participate in an edge.
+        nodes = [
+            node for node in graph.nodes
+            if node.task.depends_on or node.downstream_count > 0
+        ]
+    else:
+        nodes = [node for node in graph.nodes if node.task.ref == ref_filter or node.key == ref_filter]
+    if ref_filter is not None and not nodes:
+        print_error(f"No task found with ref or key '{ref_filter}'.")
         return 1
 
-    console.print("\n[bold]Global task dependency graph[/bold]")
-    console.print("[dim]Edges point from prerequisite to dependent. Completed prerequisites do not block.[/dim]\n")
+    dependents_by_ref: dict[str, list[str]] = {}
+    dependencies_by_key: dict[str, list[str]] = {}
+    for prerequisite, dependent in graph.edges:
+        dependents_by_ref.setdefault(prerequisite, []).append(dependent)
+        dependencies_by_key.setdefault(dependent, []).append(prerequisite)
+
+    console.print("\n[bold]Global task dependencies[/bold]")
+    console.print("[dim]Blocked by lists unfinished prerequisites. Unlocks lists direct dependents; downstream counts all descendants.[/dim]\n")
+    if not nodes:
+        console.print(f"[dim]No dependencies are configured across {len(graph.nodes)} tasks.[/dim]")
+        return 0
+    if ref_filter is None and len(nodes) < len(graph.nodes):
+        hidden_count = len(graph.nodes) - len(nodes)
+        linked_label = "task" if len(nodes) == 1 else "tasks"
+        hidden_label = "task" if hidden_count == 1 else "tasks"
+        console.print(
+            f"[dim]Showing {len(nodes)} dependency-connected {linked_label}; "
+            f"{hidden_count} independent {hidden_label} hidden.[/dim]\n"
+        )
     for node in nodes:
         task = node.task
-        ref = task.ref or f"id:{task.id or 'unassigned'}"
+        ref = node.key
         status_style = {"ready": "green", "blocked": "yellow", "completed": "dim"}[node.status]
-        console.print(f"[cyan]{ref}[/cyan] — {task.title} [{status_style}]{node.status}[/{status_style}]")
-        console.print(f"  [dim]Project: {task.project or 'Unknown'} | Downstream: {node.downstream_count}[/dim]")
+        console.print(f"[cyan]{escape(ref)}[/cyan] — {escape(task.title)} [{status_style}]{node.status}[/{status_style}]")
+        console.print(f"  [dim]Project: {escape(task.project or 'Unknown')} | Downstream: {node.downstream_count}[/dim]")
+        prerequisites = dependencies_by_key.get(ref, [])
+        if prerequisites:
+            console.print(f"  [dim]Depends on: {escape(', '.join(prerequisites))}[/dim]")
         if node.blockers:
-            console.print(f"  [yellow]Blocked by: {', '.join(node.blockers)}[/yellow]")
-        for prerequisite, dependent in graph.edges:
-            if dependent == task.ref:
-                console.print(f"  [dim]← {prerequisite}[/dim]")
-        for prerequisite, dependent in graph.edges:
-            if prerequisite == task.ref:
-                console.print(f"  [dim]→ {dependent}[/dim]")
-    console.print(f"\n[dim]{len(graph.nodes)} tasks · {len(graph.edges)} dependencies · "
-                  f"{sum(node.status == 'blocked' for node in graph.nodes)} blocked[/dim]")
+            console.print(f"  [yellow]Blocked by: {escape(', '.join(node.blockers))}[/yellow]")
+        direct_dependents = dependents_by_ref.get(ref, [])
+        if direct_dependents:
+            console.print(f"  [dim]Unlocks: {escape(', '.join(direct_dependents))}[/dim]")
+    console.print(f"\n[dim]{len(graph.edges)} dependencies · "
+                  f"{sum(node.status == 'blocked' for node in graph.nodes)} blocked · "
+                  f"{len(graph.nodes)} total tasks[/dim]")
     return 0
 
 
@@ -1524,7 +1551,7 @@ def help_command(args: list[str]) -> int:
         ("conflicts", "Show tasks that disagree across sources, excluded from scheduling until resolved"),
         ("deadline <task_id> <ISO|-> [--user] [--source <name>]", "Set external deadline; --user sets user deadline instead"),
         ("deadlines <task_id>|--source <name>|--all [--dry-run]", "Backfill deadline_computed (exactly one scope required)"),
-        ("deps \\[ref]", "Show global task dependencies, blockers, and downstream impact"),
+        ("deps \\[ref|id:<task_id>]", "Show connected task dependencies; filter by ref or displayed id key"),
         ("delete [<task_id>] [--source <name>]", "Delete a task; run with no args to be prompted and confirm"),
         ("projects", "List all configured projects and their source(s)"),
         ("project <name> [--page N] [--per-page N] [--status s]", "Show a project's task list, paginated"),
