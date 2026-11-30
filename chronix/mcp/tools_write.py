@@ -124,7 +124,7 @@ def add_task(
         )
 
     try:
-        writer = _get_task_writer(tz, source_type=source.type)
+        writer = _get_task_writer(tz, source_type=source.type, source=source)
         task_id = generate_task_id()
         writer.create_task(
             source.source_id,
@@ -163,7 +163,7 @@ def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: 
         )
 
     try:
-        writer = _get_task_writer(_configured_tz(config), source_type=source.type)
+        writer = _get_task_writer(_configured_tz(config), source_type=source.type, source=source)
         writer.update_task(source.source_id, task_id, update)
         _resync_project_sources(source.project_name, config)
     except TaskNotFoundError:
@@ -484,7 +484,7 @@ def delete_task(task_id: str, source_token: Optional[str] = None) -> dict[str, A
         )
 
     try:
-        writer = _get_task_writer(_configured_tz(config), source_type=source.type)
+        writer = _get_task_writer(_configured_tz(config), source_type=source.type, source=source)
         writer.delete_task(source.source_id, task_id)
         _resync_project_sources(source.project_name, config)
     except TaskNotFoundError:

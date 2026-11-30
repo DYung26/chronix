@@ -77,10 +77,13 @@ def sync(project_tokens: Optional[list[str]] = None) -> dict[str, Any]:
     synced_projects = []
     all_meetings = []
     failures = []
+    doc_cache: dict[str, Any] = {}
 
     for source in sources_to_sync:
         source_client = _context._ensure_google_client() if source.type == "google_docs" else get_client(source)
-        result, project, meetings = _sync_single_source_with_retries(source, source_client, tz=tz)
+        result, project, meetings = _sync_single_source_with_retries(
+            source, source_client, tz=tz, doc_cache=doc_cache
+        )
         if result.outcome.value == "success":
             synced_projects.append(project)
             all_meetings.extend(meetings)
@@ -443,7 +446,16 @@ def tabs(source_token: str) -> dict[str, Any]:
     except Exception as e:
         return command_error(f"Failed to fetch document: {e}")
 
-    structure = GoogleDocsParser().parse_document(doc)
+    from chronix.integrations.google_docs.tabs import RootTabNotFoundError
+
+    try:
+        structure = GoogleDocsParser().parse_document(
+            doc,
+            root_tab_id=source.root_tab_id,
+            project_tab=source.project_tab,
+        )
+    except RootTabNotFoundError as e:
+        return command_error(str(e))
 
     return {
         "ok": True,

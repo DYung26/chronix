@@ -88,10 +88,30 @@ class GoogleDocsSourceConfig(BaseModel):
     priority is project-level now (see ProjectConfig), since a project's
     scheduling identity shouldn't differ depending on which of its sources
     you're looking at.
+
+    Optional ``root_tab_id`` / ``project_tab`` scope this project to a single
+    tab subtree within a shared Google Doc. When both are omitted, the entire
+    document is scanned (preserving legacy multi-doc behavior).
     """
 
     type: Literal["google_docs"] = "google_docs"
     document_id: str
+    root_tab_id: Optional[str] = Field(
+        default=None,
+        description="Optional Google Docs tab ID scoping this project to a subtree of a shared document.",
+    )
+    project_tab: Optional[str] = Field(
+        default=None,
+        description="Optional Google Docs tab title (case-insensitive) or tab ID scoping this project to a subtree of a shared document.",
+    )
+
+    @field_validator("root_tab_id", "project_tab")
+    @classmethod
+    def normalize_tab_scope(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
 
 
 class LocalFileSourceConfig(BaseModel):
@@ -234,6 +254,8 @@ class SourceRef(BaseModel):
     source_id: str
     project_name: str
     priority: Optional[int] = None
+    root_tab_id: Optional[str] = None
+    project_tab: Optional[str] = None
 
     def label(self) -> str:
         """Format for display: the owning project's name."""
@@ -269,13 +291,22 @@ class ChronixConfig(BaseModel):
         refs = []
         for project in self.projects:
             for source in project.sources:
-                source_id = source.document_id if source.type == "google_docs" else source.file_path
-                refs.append(SourceRef(
-                    type=source.type,
-                    source_id=source_id,
-                    project_name=project.name,
-                    priority=project.priority,
-                ))
+                if source.type == "google_docs":
+                    refs.append(SourceRef(
+                        type=source.type,
+                        source_id=source.document_id,
+                        project_name=project.name,
+                        priority=project.priority,
+                        root_tab_id=source.root_tab_id,
+                        project_tab=source.project_tab,
+                    ))
+                else:
+                    refs.append(SourceRef(
+                        type=source.type,
+                        source_id=source.file_path,
+                        project_name=project.name,
+                        priority=project.priority,
+                    ))
         return refs
 
     def find_project(self, token: str) -> Optional[ProjectConfig]:
@@ -302,10 +333,18 @@ class ChronixConfig(BaseModel):
         for preferred_type in ("google_docs", "local_files"):
             for source in project.sources:
                 if source.type == preferred_type:
-                    source_id = source.document_id if source.type == "google_docs" else source.file_path
+                    if source.type == "google_docs":
+                        return SourceRef(
+                            type=source.type,
+                            source_id=source.document_id,
+                            project_name=project.name,
+                            priority=project.priority,
+                            root_tab_id=source.root_tab_id,
+                            project_tab=source.project_tab,
+                        )
                     return SourceRef(
                         type=source.type,
-                        source_id=source_id,
+                        source_id=source.file_path,
                         project_name=project.name,
                         priority=project.priority,
                     )
@@ -330,7 +369,7 @@ class ChronixConfig(BaseModel):
         """Save configuration to TOML file."""
         path.parent.mkdir(parents=True, exist_ok=True)
 
-        data = self.model_dump(mode="json")
+        data = self.model_dump(mode="json", exclude_none=True)
 
         if "google_docs" in data:
             if data["google_docs"].get("credentials_path"):

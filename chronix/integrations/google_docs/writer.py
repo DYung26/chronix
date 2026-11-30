@@ -30,6 +30,7 @@ from chronix.core.models import Task, generate_task_id
 from chronix.core.todo import EXCLUDED_TAB_TITLES, TaskParser
 from chronix.core.writer import NewTask, TaskNotFoundError, TaskUpdate, TaskWriter
 from chronix.integrations.google_docs.auth import AuthStrategy, get_default_auth_strategy
+from chronix.integrations.google_docs.tabs import flatten_tabs, format_tab_titles, resolve_scoped_tabs
 
 
 class GoogleDocsTaskWriter(TaskWriter):
@@ -42,15 +43,27 @@ class GoogleDocsTaskWriter(TaskWriter):
     The new paragraph inherits checkbox list membership from the split point.
     """
 
-    def __init__(self, auth_strategy: AuthStrategy | None = None, tz: timezone = timezone.utc):
+    def __init__(
+        self,
+        auth_strategy: AuthStrategy | None = None,
+        tz: timezone = timezone.utc,
+        root_tab_id: str | None = None,
+        project_tab: str | None = None,
+    ):
         """`tz` is the timezone naive metadata datetimes are read/written in.
 
         Should be the app's configured `scheduling.timezone`, since Google Docs
         is treated as the source of truth for those naive values as-is.
+
+        When ``root_tab_id`` or ``project_tab`` is set, all reads/writes are
+        scoped strictly to that root tab and its descendant ``childTabs``
+        (failing closed if the root tab does not exist).
         """
         self._auth = auth_strategy or get_default_auth_strategy()
         self._service = None
         self._tz = tz
+        self._root_tab_id = root_tab_id
+        self._project_tab = project_tab
 
     @property
     def _docs_service(self) -> Any:
@@ -228,7 +241,12 @@ class GoogleDocsTaskWriter(TaskWriter):
             includeTabsContent=True,
         ).execute()
 
-        element, tab_id, content, element_index = _find_task_element_by_id(doc, task_id)
+        element, tab_id, content, element_index = _find_task_element_by_id(
+            doc,
+            task_id,
+            root_tab_id=self._root_tab_id,
+            project_tab=self._project_tab,
+        )
         if element is None:
             raise TaskNotFoundError(task_id)
 
@@ -251,7 +269,12 @@ class GoogleDocsTaskWriter(TaskWriter):
             includeTabsContent=True,
         ).execute()
 
-        element, tab_id, content, element_index = _find_task_element_by_id(doc, task_id)
+        element, tab_id, content, element_index = _find_task_element_by_id(
+            doc,
+            task_id,
+            root_tab_id=self._root_tab_id,
+            project_tab=self._project_tab,
+        )
         if element is None:
             raise TaskNotFoundError(task_id)
 
@@ -274,7 +297,11 @@ class GoogleDocsTaskWriter(TaskWriter):
     def _find_insertion_point(
         self, doc: dict[str, Any], tab_token: str | None = None
     ) -> tuple[int, bool, str | None, int]:
-        tabs = doc.get("tabs", [])
+        tabs = resolve_scoped_tabs(
+            doc,
+            root_tab_id=self._root_tab_id,
+            project_tab=self._project_tab,
+        )
         if tabs:
             if tab_token is not None:
                 tab_data = _find_tab_by_token(tabs, tab_token)
@@ -328,7 +355,11 @@ class GoogleDocsTaskWriter(TaskWriter):
             documentId=document_id, includeTabsContent=True
         ).execute()
 
-        elements_without_id = _find_task_elements_without_id(doc)
+        elements_without_id = _find_task_elements_without_id(
+            doc,
+            root_tab_id=self._root_tab_id,
+            project_tab=self._project_tab,
+        )
 
         by_title: dict[str, list[tuple[dict[str, Any], str | None]]] = defaultdict(list)
         for element, tab_id in elements_without_id:
@@ -849,11 +880,12 @@ def _find_description_range(
 
 def _find_tab_by_token(tabs: list[dict[str, Any]], token: str) -> dict[str, Any] | None:
     """Resolve a tab token (tabId, exact match, or title, case-insensitive) to its tab data."""
-    for tab_data in tabs:
+    all_tabs = flatten_tabs(tabs)
+    for tab_data in all_tabs:
         if tab_data.get("tabProperties", {}).get("tabId") == token:
             return tab_data
     token_lower = token.strip().lower()
-    for tab_data in tabs:
+    for tab_data in all_tabs:
         title = tab_data.get("tabProperties", {}).get("title", "")
         if title.strip().lower() == token_lower:
             return tab_data
@@ -861,8 +893,7 @@ def _find_tab_by_token(tabs: list[dict[str, Any]], token: str) -> dict[str, Any]
 
 
 def _format_tab_titles(tabs: list[dict[str, Any]]) -> str:
-    titles = [tab_data.get("tabProperties", {}).get("title") or "(untitled)" for tab_data in tabs]
-    return ", ".join(titles) if titles else "(none)"
+    return format_tab_titles(tabs)
 
 
 def _find_checkbox_list_id(content: list[dict[str, Any]]) -> str | None:
@@ -928,6 +959,9 @@ def _find_placeholder_index(content: list[dict[str, Any]]) -> tuple[int, bool, i
 def _find_task_element_by_id(
     doc: dict[str, Any],
     task_id: str,
+    *,
+    root_tab_id: str | None = None,
+    project_tab: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None, list[dict[str, Any]], int]:
     """Locate the document element for the task with the given id= value.
 
@@ -938,7 +972,11 @@ def _find_task_element_by_id(
     re-derived from this same content list rather than cached.
     Returns (None, None, [], -1) if not found.
     """
-    tabs = doc.get("tabs", [])
+    tabs = resolve_scoped_tabs(
+        doc,
+        root_tab_id=root_tab_id,
+        project_tab=project_tab,
+    )
     sources: list[tuple[list[dict[str, Any]], str | None]] = []
     if tabs:
         for tab_data in tabs:
@@ -984,11 +1022,18 @@ def _separator_insert_index(element: dict[str, Any]) -> int:
 
 def _find_task_elements_without_id(
     doc: dict[str, Any],
+    *,
+    root_tab_id: str | None = None,
+    project_tab: str | None = None,
 ) -> list[tuple[dict[str, Any], str | None]]:
     """Collect document elements for task lines that lack an id= field."""
     result: list[tuple[dict[str, Any], str | None]] = []
 
-    tabs = doc.get("tabs", [])
+    tabs = resolve_scoped_tabs(
+        doc,
+        root_tab_id=root_tab_id,
+        project_tab=project_tab,
+    )
     sources: list[tuple[list[dict[str, Any]], str | None]] = []
     if tabs:
         for tab_data in tabs:
