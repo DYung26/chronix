@@ -22,7 +22,7 @@ calling model can gather it and retry.
 
 from mcp.server.mcpserver import MCPServer
 
-from chronix.mcp import tools_read, tools_write
+from chronix.mcp import tools_graph, tools_read, tools_write
 
 _INSTRUCTIONS = """\
 chronix manages tasks synced from Google Docs and schedules them against
@@ -72,6 +72,12 @@ mcp.tool()(tools_write.delete_task)
 mcp.tool()(tools_write.deadlines_apply)
 mcp.tool()(tools_write.pause_block)
 mcp.tool()(tools_write.resume_block)
+
+mcp.tool()(tools_graph.graph_add_node)
+mcp.tool()(tools_graph.graph_update_node)
+mcp.tool()(tools_graph.graph_show)
+mcp.tool()(tools_graph.graph_history)
+mcp.tool()(tools_graph.graph_ready)
 
 
 def main() -> None:

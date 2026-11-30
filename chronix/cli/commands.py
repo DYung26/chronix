@@ -1501,6 +1501,7 @@ def help_command(args: list[str]) -> int:
         ("resume [<task_id>] [--source <name>]", "Open a new work session starting now; run with no args to be prompted"),
         ("duration <task_id> <dur> [--source <name>]", "Change a task's estimated duration (e.g. 2h, 30m)"),
         ("explain <task_id>", "Show details and scheduling info for a task"),
+        ("graph <add|update|show|history|ready> ...", "Manage progressive subtask DAGs and task evolution history"),
         ("meta [<task_id>] [k=v ...] [--remove k] [--source <name>]", "Set or remove metadata; run with no args to be prompted"),
         ("mode <task_id> <mode> [--source <name>]", "Set execution mode (atomic|flex|contiguous_preferred)"),
         ("track <task_id> <auto|primary|secondary> [--source <name>]", "Set which timeline (primary/secondary) a task belongs to"),
@@ -3256,3 +3257,294 @@ def delete_command(args: list[str]) -> int:
     except Exception as e:
         print_error(f"Delete failed: {e}")
         return 1
+
+
+def _parse_graph_flags(
+    args: list[str],
+    *,
+    value_flags: set[str],
+    bool_flags: set[str] = frozenset(),
+) -> tuple[list[str], dict[str, Any]]:
+    """Parse --flag value and --bool-flag tokens from args, returning (positionals, flags)."""
+    positionals: list[str] = []
+    flags: dict[str, Any] = {}
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token in bool_flags:
+            flags[token] = True
+            i += 1
+        elif token in value_flags:
+            if i + 1 >= len(args):
+                raise ValueError(f"{token} requires a value")
+            flags[token] = args[i + 1]
+            i += 2
+        elif token.startswith("--"):
+            raise ValueError(f"Unknown flag: '{token}'")
+        else:
+            positionals.append(token)
+            i += 1
+    return positionals, flags
+
+
+def _graph_add_command(args: list[str]) -> int:
+    from chronix.core.graph import GraphError, TaskGraphStore
+
+    usage = (
+        "Usage: graph add <title> [--project <p>] [--parent <id>] "
+        "[--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] "
+        "[--plan <text>] [--assignee <name>] [--status <s>]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--project",
+                "--parent",
+                "--discovered-from",
+                "--depends",
+                "--root-task",
+                "--plan",
+                "--assignee",
+                "--status",
+                "--actor",
+                "--reason",
+            },
+        )
+    except ValueError as e:
+        print_error(str(e))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    title = " ".join(positionals).strip()
+    if not title:
+        print_error("Title is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    depends_raw = flags.get("--depends", "")
+    depends_on = [d.strip() for d in depends_raw.split(",") if d.strip()] if depends_raw else None
+
+    store = TaskGraphStore()
+    try:
+        node = store.create_node(
+            title,
+            project=flags.get("--project", ""),
+            parent_id=flags.get("--parent"),
+            discovered_from=flags.get("--discovered-from"),
+            depends_on=depends_on,
+            root_task_id=flags.get("--root-task"),
+            plan=flags.get("--plan", ""),
+            status=flags.get("--status", "pending"),
+            assignee=flags.get("--assignee"),
+            actor=flags.get("--actor", "user"),
+            reason=flags.get("--reason", "created"),
+        )
+    except GraphError as e:
+        print_error(str(e))
+        return 1
+
+    print_success(f"Created graph node [{node['id']}] {node['title']} (v{node['version']})")
+    return 0
+
+
+def _graph_update_command(args: list[str]) -> int:
+    from chronix.core.graph import GraphError, TaskGraphStore, _UNSET
+
+    usage = (
+        "Usage: graph update <id> [--title <t>] [--status <s>] [--plan <text>] "
+        "[--parent <id>] [--assignee <name>] [--project <p>] [--root-task <id>] [--reason <why>]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--title",
+                "--status",
+                "--plan",
+                "--parent",
+                "--assignee",
+                "--project",
+                "--root-task",
+                "--reason",
+                "--actor",
+            },
+        )
+    except ValueError as e:
+        print_error(str(e))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if not positionals:
+        print_error("Node ID is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    node_id = positionals[0]
+    kwargs: dict[str, Any] = {
+        "reason": flags.get("--reason", ""),
+        "actor": flags.get("--actor", "user"),
+    }
+    if "--title" in flags:
+        kwargs["title"] = flags["--title"]
+    if "--status" in flags:
+        kwargs["status"] = flags["--status"]
+    if "--plan" in flags:
+        kwargs["plan"] = flags["--plan"]
+    if "--parent" in flags:
+        kwargs["parent_id"] = None if flags["--parent"] in ("-", "none", "") else flags["--parent"]
+    if "--assignee" in flags:
+        kwargs["assignee"] = None if flags["--assignee"] in ("-", "none", "") else flags["--assignee"]
+    if "--project" in flags:
+        kwargs["project"] = flags["--project"]
+    if "--root-task" in flags:
+        kwargs["root_task_id"] = None if flags["--root-task"] in ("-", "none", "") else flags["--root-task"]
+
+    store = TaskGraphStore()
+    try:
+        node = store.update_node(node_id, **kwargs)
+    except GraphError as e:
+        print_error(str(e))
+        return 1
+
+    print_success(
+        f"Updated [{node['id']}] {node['title']} [status={node['status']}, v{node['version']}]"
+    )
+    return 0
+
+
+def _graph_show_command(args: list[str]) -> int:
+    from chronix.core.graph import GraphError, TaskGraphStore
+
+    usage = "Usage: graph show [<id>] [--project <p>] [--mermaid]"
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={"--project"},
+            bool_flags={"--mermaid"},
+        )
+    except ValueError as e:
+        print_error(str(e))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    root_id = positionals[0] if positionals else None
+    project = flags.get("--project")
+    as_mermaid = bool(flags.get("--mermaid", False))
+
+    store = TaskGraphStore()
+    try:
+        if as_mermaid:
+            output = store.export_mermaid(root_id=root_id, project=project)
+        else:
+            output = store.render_tree_text(root_id=root_id, project=project)
+    except GraphError as e:
+        print_error(str(e))
+        return 1
+
+    console.print(output, markup=False)
+    return 0
+
+
+def _graph_history_command(args: list[str]) -> int:
+    from chronix.core.graph import GraphError, TaskGraphStore
+
+    usage = "Usage: graph history <id>"
+    if not args or args[0].startswith("--"):
+        print_error("Node ID is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    node_id = args[0]
+    store = TaskGraphStore()
+    try:
+        node = store.get_node(node_id)
+        revisions = store.get_history(node_id)
+    except GraphError as e:
+        print_error(str(e))
+        return 1
+
+    assert node is not None
+    console.print(f"[bold]Evolution history for [{node['id']}] {node['title']}[/bold]")
+    for rev in revisions:
+        reason_part = f" — {rev['reason']}" if rev["reason"] else ""
+        console.print(
+            f"  [cyan]v{rev['version']}[/cyan] [dim]{rev['changed_at']}[/dim] "
+            f"({rev['actor']}){reason_part}"
+        )
+        for field, diff in rev["changes"].items():
+            old_val = diff.get("from")
+            new_val = diff.get("to")
+            console.print(f"      {field}: {old_val!r} → {new_val!r}", markup=False)
+    return 0
+
+
+def _graph_ready_command(args: list[str]) -> int:
+    from chronix.core.graph import GraphError, TaskGraphStore
+
+    usage = "Usage: graph ready [--project <p>]"
+    try:
+        _, flags = _parse_graph_flags(args, value_flags={"--project"})
+    except ValueError as e:
+        print_error(str(e))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    store = TaskGraphStore()
+    try:
+        ready = store.get_ready_nodes(project=flags.get("--project"))
+    except GraphError as e:
+        print_error(str(e))
+        return 1
+
+    if not ready:
+        print_info("No ready nodes.")
+        return 0
+
+    console.print(f"[bold]Ready nodes ({len(ready)}):[/bold]")
+    for node in ready:
+        proj = f" [{node['project']}]" if node["project"] else ""
+        assignee = f" @{node['assignee']}" if node.get("assignee") else ""
+        ver = f" v{node['version']}" if node["version"] > 1 else ""
+        console.print(
+            f"  ○ [{node['id']}] {node['title']}{proj}{assignee}{ver}",
+            markup=False,
+        )
+    return 0
+
+
+def graph_command(args: list[str]) -> int:
+    """
+    Graph command: Progressive subtask DAG and task evolution history.
+
+    Subcommands:
+      graph add <title> [--project <p>] [--parent <id>] [--discovered-from <id>]
+                [--depends <id1,id2>] [--root-task <task_id>] [--plan <text>] [--assignee <name>]
+      graph update <id> [--title <t>] [--status <s>] [--plan <text>]
+                   [--parent <id>] [--assignee <name>] [--reason <why>]
+      graph show [<id>] [--project <p>] [--mermaid]
+      graph history <id>
+      graph ready [--project <p>]
+    """
+    if not args or args[0] in ("-h", "--help", "help"):
+        console.print("[bold]Usage:[/bold]")
+        console.print("  graph add <title> [--project <p>] [--parent <id>] [--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] [--plan <text>] [--assignee <name>]")
+        console.print("  graph update <id> [--title <t>] [--status <s>] [--plan <text>] [--parent <id>] [--assignee <name>] [--reason <why>]")
+        console.print("  graph show [<id>] [--project <p>] [--mermaid]")
+        console.print("  graph history <id>")
+        console.print("  graph ready [--project <p>]")
+        return 0
+
+    subcmd, rest = args[0], args[1:]
+    handlers = {
+        "add": _graph_add_command,
+        "update": _graph_update_command,
+        "show": _graph_show_command,
+        "history": _graph_history_command,
+        "ready": _graph_ready_command,
+    }
+    handler = handlers.get(subcmd)
+    if handler is None:
+        print_error(f"Unknown graph subcommand: '{subcmd}'. Expected: add, update, show, history, ready")
+        return 1
+    return handler(rest)
