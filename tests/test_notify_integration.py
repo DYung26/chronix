@@ -15,6 +15,7 @@ import pytest
 from chronix.cli.app import ChronixShell
 from chronix.cli.commands import graph_command, notify_command
 from chronix.config import ChronixConfig, NotifyConfig
+from chronix.config.settings import NOTIFY_ENV_FILE_ENV_VAR, _load_notify_env_file
 from chronix.core.graph import GRAPH_DB_ENV_VAR, TaskGraphStore
 from chronix.integrations.notify import NotifyClient, NotifyError
 from chronix.mcp import tools_notify
@@ -70,6 +71,7 @@ def _capture_urlopen(response_body: dict | None = None):
 def test_notify_config_defaults_and_backwards_compatible_toml(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("NOTIFY_API_URL", raising=False)
     monkeypatch.delenv("NOTIFY_API_KEY", raising=False)
+    monkeypatch.setenv(NOTIFY_ENV_FILE_ENV_VAR, str(tmp_path / "missing-notify.env"))
 
     legacy_toml = tmp_path / "legacy.toml"
     legacy_toml.write_text("[scheduling]\ntimezone = 'UTC'\n", encoding="utf-8")
@@ -131,6 +133,108 @@ def test_notify_config_toml_roundtrip_without_leaking_env_secret(tmp_path: Path,
     assert reloaded.notify.notify_on_blocked is False
     assert reloaded.notify.api_key is None
     assert reloaded.notify.effective_api_key() == "super-secret-env-key"
+
+
+def test_notify_config_loads_from_notify_env_file_and_keeps_secrets_out_of_toml(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.delenv("NOTIFY_API_URL", raising=False)
+    monkeypatch.delenv("NOTIFY_API_KEY", raising=False)
+
+    env_file = tmp_path / "notify.env"
+    env_file.write_text(
+        "NOTIFY_API_URL=https://notify.stowed.internal/\n"
+        "NOTIFY_API_KEY=stowed-secret-token\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(NOTIFY_ENV_FILE_ENV_VAR, str(env_file))
+
+    cfg = ChronixConfig(notify=NotifyConfig(enabled=True))
+    assert cfg.notify.effective_api_url() == "https://notify.stowed.internal"
+    assert cfg.notify.effective_api_key() == "stowed-secret-token"
+    assert NotifyClient(cfg.notify).is_configured() is True
+
+    out = tmp_path / "config.toml"
+    cfg.to_toml(out)
+    raw_toml = out.read_text(encoding="utf-8")
+    assert "stowed-secret-token" not in raw_toml
+    assert "notify.stowed.internal" not in raw_toml
+
+    reloaded = ChronixConfig.from_toml(out)
+    assert reloaded.notify.api_key is None
+    assert reloaded.notify.effective_api_key() == "stowed-secret-token"
+
+
+def test_notify_config_precedence_config_env_file_default(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("NOTIFY_API_URL", raising=False)
+    monkeypatch.delenv("NOTIFY_API_KEY", raising=False)
+
+    # 1. Missing notify.env -> defaults
+    monkeypatch.setenv(NOTIFY_ENV_FILE_ENV_VAR, str(tmp_path / "does-not-exist.env"))
+    default_cfg = NotifyConfig(enabled=True)
+    assert default_cfg.effective_api_url() == "http://127.0.0.1:3000"
+    assert default_cfg.effective_api_key() is None
+
+    # 2. notify.env overrides defaults
+    env_file = tmp_path / "notify.env"
+    env_file.write_text(
+        "NOTIFY_API_URL=https://from-file.example/\n"
+        "NOTIFY_API_KEY=file-key\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(NOTIFY_ENV_FILE_ENV_VAR, str(env_file))
+    file_cfg = NotifyConfig(enabled=True)
+    assert file_cfg.effective_api_url() == "https://from-file.example"
+    assert file_cfg.effective_api_key() == "file-key"
+
+    # 3. Process env overrides notify.env
+    monkeypatch.setenv("NOTIFY_API_URL", "https://from-env.example/")
+    monkeypatch.setenv("NOTIFY_API_KEY", "env-key")
+    env_cfg = NotifyConfig(enabled=True)
+    assert env_cfg.effective_api_url() == "https://from-env.example"
+    assert env_cfg.effective_api_key() == "env-key"
+
+    # 4. Explicit config.toml overrides process env and notify.env
+    explicit_cfg = NotifyConfig(
+        enabled=True,
+        api_url="https://from-config.example/",
+        api_key="config-key",
+    )
+    assert explicit_cfg.effective_api_url() == "https://from-config.example"
+    assert explicit_cfg.effective_api_key() == "config-key"
+
+
+def test_load_notify_env_file_parses_quotes_comments_and_missing_file(tmp_path: Path, monkeypatch):
+    # Missing file returns {}
+    monkeypatch.setenv(NOTIFY_ENV_FILE_ENV_VAR, str(tmp_path / "missing.env"))
+    assert _load_notify_env_file() == {}
+
+    env_file = tmp_path / "notify.env"
+    env_file.write_text(
+        "\n"
+        "# Full line comment\n"
+        "   # Indented comment\n"
+        'NOTIFY_API_URL = "https://quoted.example:8443/"\n'
+        "NOTIFY_API_KEY='single-quoted-key=with=equals'\n"
+        "export EXTRA_KEY=plain_value\n"
+        "MALFORMED_LINE_NO_EQUALS\n"
+        "=orphan_value\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(NOTIFY_ENV_FILE_ENV_VAR, str(env_file))
+
+    parsed = _load_notify_env_file()
+    assert parsed == {
+        "NOTIFY_API_URL": "https://quoted.example:8443/",
+        "NOTIFY_API_KEY": "single-quoted-key=with=equals",
+        "EXTRA_KEY": "plain_value",
+    }
+
+    monkeypatch.delenv("NOTIFY_API_URL", raising=False)
+    monkeypatch.delenv("NOTIFY_API_KEY", raising=False)
+    cfg = NotifyConfig(enabled=True)
+    assert cfg.effective_api_url() == "https://quoted.example:8443"
+    assert cfg.effective_api_key() == "single-quoted-key=with=equals"
 
 
 # ---------------------------------------------------------------------------
@@ -272,8 +376,9 @@ def test_notify_client_helper_methods_and_deterministic_idempotency():
     assert "https://plannotator.local/threads/45" in captured[3]["payload"]["body"]
 
 
-def test_notify_client_disabled_noop_and_error_handling(monkeypatch):
+def test_notify_client_disabled_noop_and_error_handling(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("NOTIFY_API_KEY", raising=False)
+    monkeypatch.setenv(NOTIFY_ENV_FILE_ENV_VAR, str(tmp_path / "missing-notify.env"))
 
     disabled_client = NotifyClient(NotifyConfig(enabled=False))
     assert disabled_client.is_configured() is False
