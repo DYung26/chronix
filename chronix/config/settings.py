@@ -9,6 +9,44 @@ import tomllib
 import tomli_w
 
 DEFAULT_NOTIFY_API_URL = "http://127.0.0.1:3000"
+NOTIFY_ENV_FILE_ENV_VAR = "CHRONIX_NOTIFY_ENV_FILE"
+
+
+def _load_notify_env_file() -> dict[str, str]:
+    """Load key=value pairs from ~/.config/chronix/notify.env (or CHRONIX_NOTIFY_ENV_FILE).
+
+    Ignores blank lines and '#' comments, strips optional matching surrounding
+    quotes on KEY=VALUE lines, and returns {} if the file does not exist.
+    """
+    override = os.environ.get(NOTIFY_ENV_FILE_ENV_VAR, "").strip()
+    path = Path(override).expanduser() if override else (Path.home() / ".config" / "chronix" / "notify.env")
+    if not path.is_file():
+        return {}
+
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        values[key] = value
+
+    return values
 
 
 class TimeBlockConfig(BaseModel):
@@ -271,11 +309,11 @@ class NotifyConfig(BaseModel):
     enabled: bool = Field(default=False, description="Enable outbound Notify WhatsApp alerts")
     api_url: str = Field(
         default=DEFAULT_NOTIFY_API_URL,
-        description="Base URL of the Notify HTTP gateway (fallback: NOTIFY_API_URL env var)",
+        description="Base URL of the Notify HTTP gateway (fallback: NOTIFY_API_URL env var, ~/.config/chronix/notify.env)",
     )
     api_key: Optional[str] = Field(
         default=None,
-        description="Bearer API key for Notify (fallback: NOTIFY_API_KEY env var)",
+        description="Bearer API key for Notify (fallback: NOTIFY_API_KEY env var, ~/.config/chronix/notify.env)",
     )
     source: str = Field(default="chronix", description="Default notification source identifier")
     recipient: Optional[str] = Field(
@@ -306,20 +344,34 @@ class NotifyConfig(BaseModel):
         return v.strip()
 
     def effective_api_url(self) -> str:
-        """Resolve the Notify base URL with NOTIFY_API_URL env fallback when unset."""
+        """Resolve the Notify base URL with env and notify.env fallbacks when unset.
+
+        Precedence: explicit config.toml > NOTIFY_API_URL env >
+        ~/.config/chronix/notify.env > DEFAULT_NOTIFY_API_URL.
+        """
         if "api_url" in self.model_fields_set and self.api_url:
             return self.api_url.rstrip("/")
         env_url = os.environ.get("NOTIFY_API_URL", "").strip()
         if env_url:
             return env_url.rstrip("/")
+        file_url = _load_notify_env_file().get("NOTIFY_API_URL", "").strip()
+        if file_url:
+            return file_url.rstrip("/")
         return (self.api_url or DEFAULT_NOTIFY_API_URL).rstrip("/")
 
     def effective_api_key(self) -> Optional[str]:
-        """Resolve the Notify API key with NOTIFY_API_KEY env fallback when unset."""
+        """Resolve the Notify API key with env and notify.env fallbacks when unset.
+
+        Precedence: explicit config.toml > NOTIFY_API_KEY env >
+        ~/.config/chronix/notify.env > None.
+        """
         if self.api_key:
             return self.api_key
         env_key = os.environ.get("NOTIFY_API_KEY", "").strip()
-        return env_key or None
+        if env_key:
+            return env_key
+        file_key = _load_notify_env_file().get("NOTIFY_API_KEY", "").strip()
+        return file_key or None
 
 
 class ChronixConfig(BaseModel):
