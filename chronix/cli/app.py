@@ -37,6 +37,7 @@ from chronix.cli.commands import (
     resume_command,
     meta_command,
     delete_command,
+    graph_command,
     _parse_edit_flags,
 )
 from chronix.cli.config_commands import config_command
@@ -109,6 +110,7 @@ class ChronixShell:
             'resume': resume_command,
             'meta': meta_command,
             'delete': delete_command,
+            'graph': graph_command,
             'help': help_command,
             'exit': self._exit_command,
             'quit': self._exit_command,

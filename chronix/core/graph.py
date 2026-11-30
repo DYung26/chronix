@@ -1,0 +1,807 @@
+"""SQLite-backed Progressive Subtask Graph & Task Evolution engine.
+
+Models hierarchical tasks (task -> subtask -> sub-subtask), DAG dependency and
+discovery edges (`depends_on`, `blocks`, `discovered_from`, `supersedes`), and
+an append-only revision log tracking how each node's plan, status, and
+structure evolve over time (v1 -> v2 -> ...).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator, Optional
+
+DEFAULT_GRAPH_DB_PATH = Path.home() / ".local" / "share" / "chronix" / "task_graph.db"
+GRAPH_DB_ENV_VAR = "CHRONIX_GRAPH_DB"
+
+VALID_STATUSES = (
+    "pending",
+    "in_progress",
+    "blocked",
+    "done",
+    "cancelled",
+    "superseded",
+)
+
+VALID_EDGE_KINDS = (
+    "depends_on",
+    "blocks",
+    "discovered_from",
+    "supersedes",
+)
+
+TRACKED_FIELDS = (
+    "title",
+    "plan",
+    "status",
+    "parent_id",
+    "assignee",
+    "project",
+    "root_task_id",
+)
+
+STATUS_ICONS = {
+    "pending": "○",
+    "in_progress": "◐",
+    "blocked": "⊘",
+    "done": "●",
+    "cancelled": "✕",
+    "superseded": "↷",
+}
+
+
+class _UnsetType:
+    """Sentinel distinguishing omitted optional update arguments from None."""
+
+
+_UNSET = _UnsetType()
+
+
+class GraphError(Exception):
+    """Base error for task graph operations."""
+
+
+class NodeNotFoundError(GraphError):
+    """Raised when a referenced node ID does not exist."""
+
+
+class CycleError(GraphError):
+    """Raised when an operation would introduce a cycle in the DAG or parent tree."""
+
+
+class InvalidValueError(GraphError, ValueError):
+    """Raised when a field or edge kind has an invalid value."""
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def resolve_graph_db_path(db_path: Optional[str | Path] = None) -> Path | str:
+    """Resolve the SQLite database path from argument, env var, or default."""
+    if db_path is not None:
+        raw = str(db_path)
+    else:
+        raw = os.environ.get(GRAPH_DB_ENV_VAR, str(DEFAULT_GRAPH_DB_PATH))
+    if raw == ":memory:":
+        return ":memory:"
+    return Path(raw).expanduser()
+
+
+def _generate_node_id() -> str:
+    return f"n_{uuid.uuid4().hex[:8]}"
+
+
+class TaskGraphStore:
+    """SQLite store for progressive subtask DAGs and append-only revision history."""
+
+    def __init__(self, db_path: Optional[str | Path] = None) -> None:
+        resolved = resolve_graph_db_path(db_path)
+        self.db_path = resolved
+        self._memory_conn: Optional[sqlite3.Connection] = None
+        if resolved != ":memory:":
+            assert isinstance(resolved, Path)
+            resolved.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        if self.db_path == ":memory:":
+            if self._memory_conn is None:
+                conn = sqlite3.connect(":memory:", check_same_thread=False)
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys = ON")
+                self._memory_conn = conn
+            try:
+                yield self._memory_conn
+                self._memory_conn.commit()
+            except Exception:
+                self._memory_conn.rollback()
+                raise
+            return
+
+        conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA journal_mode = WAL")
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS nodes (
+                    id TEXT PRIMARY KEY,
+                    project TEXT NOT NULL DEFAULT '',
+                    root_task_id TEXT,
+                    parent_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+                    discovered_from TEXT REFERENCES nodes(id) ON DELETE SET NULL,
+                    title TEXT NOT NULL,
+                    plan TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    assignee TEXT,
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_nodes_project ON nodes(project);
+                CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_id);
+                CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(status);
+
+                CREATE TABLE IF NOT EXISTS edges (
+                    from_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                    to_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (from_id, to_id, kind)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_edges_from ON edges(from_id);
+                CREATE INDEX IF NOT EXISTS idx_edges_to ON edges(to_id);
+
+                CREATE TABLE IF NOT EXISTS revisions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                    version INTEGER NOT NULL,
+                    changed_at TEXT NOT NULL,
+                    actor TEXT NOT NULL DEFAULT 'user',
+                    reason TEXT NOT NULL DEFAULT '',
+                    changes_json TEXT NOT NULL,
+                    snapshot_json TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_revisions_node ON revisions(node_id, version);
+                """
+            )
+
+    @staticmethod
+    def _row_to_node(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "project": row["project"],
+            "root_task_id": row["root_task_id"],
+            "parent_id": row["parent_id"],
+            "discovered_from": row["discovered_from"],
+            "title": row["title"],
+            "plan": row["plan"],
+            "status": row["status"],
+            "assignee": row["assignee"],
+            "version": int(row["version"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    @staticmethod
+    def _row_to_edge(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "from_id": row["from_id"],
+            "to_id": row["to_id"],
+            "kind": row["kind"],
+            "created_at": row["created_at"],
+        }
+
+    @staticmethod
+    def _row_to_revision(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "node_id": row["node_id"],
+            "version": int(row["version"]),
+            "changed_at": row["changed_at"],
+            "actor": row["actor"],
+            "reason": row["reason"],
+            "changes": json.loads(row["changes_json"]),
+            "snapshot": json.loads(row["snapshot_json"]),
+        }
+
+    def _fetch_node_or_raise(self, conn: sqlite3.Connection, node_id: str) -> dict[str, Any]:
+        row = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        if row is None:
+            raise NodeNotFoundError(f"Node '{node_id}' not found.")
+        return self._row_to_node(row)
+
+    def _validate_status(self, status: str) -> None:
+        if status not in VALID_STATUSES:
+            raise InvalidValueError(
+                f"Invalid status '{status}'. Valid statuses: {', '.join(VALID_STATUSES)}"
+            )
+
+    def _validate_parent_acyclic(
+        self, conn: sqlite3.Connection, node_id: str, new_parent_id: Optional[str]
+    ) -> None:
+        if new_parent_id is None:
+            return
+        if new_parent_id == node_id:
+            raise CycleError(f"Node '{node_id}' cannot be its own parent.")
+        self._fetch_node_or_raise(conn, new_parent_id)
+
+        visited: set[str] = {node_id}
+        cursor: Optional[str] = new_parent_id
+        while cursor is not None:
+            if cursor in visited:
+                raise CycleError(
+                    f"Setting parent of '{node_id}' to '{new_parent_id}' would create a cycle."
+                )
+            visited.add(cursor)
+            row = conn.execute(
+                "SELECT parent_id FROM nodes WHERE id = ?", (cursor,)
+            ).fetchone()
+            cursor = row["parent_id"] if row is not None else None
+
+    def _validate_edge_acyclic(
+        self, conn: sqlite3.Connection, from_id: str, to_id: str, kind: str
+    ) -> None:
+        if from_id == to_id:
+            raise CycleError(f"Self-loop '{from_id} --{kind}--> {to_id}' is not allowed.")
+
+        if kind not in ("depends_on", "blocks"):
+            return
+
+        # Build unified wait-graph: X -> Y means X waits for Y to finish.
+        # - `a depends_on b` => a waits for b (a -> b)
+        # - `a blocks b`     => b waits for a (b -> a)
+        wait_graph: dict[str, set[str]] = {}
+        for row in conn.execute(
+            "SELECT from_id, to_id, kind FROM edges WHERE kind IN ('depends_on', 'blocks')"
+        ):
+            if row["kind"] == "depends_on":
+                wait_graph.setdefault(row["from_id"], set()).add(row["to_id"])
+            else:
+                wait_graph.setdefault(row["to_id"], set()).add(row["from_id"])
+
+        new_waiter, new_prereq = (from_id, to_id) if kind == "depends_on" else (to_id, from_id)
+
+        # Adding new_waiter -> new_prereq creates a cycle iff new_waiter is reachable from new_prereq.
+        stack = [new_prereq]
+        seen: set[str] = set()
+        while stack:
+            current = stack.pop()
+            if current == new_waiter:
+                raise CycleError(
+                    f"Adding edge '{from_id} --{kind}--> {to_id}' would create a dependency cycle."
+                )
+            if current in seen:
+                continue
+            seen.add(current)
+            stack.extend(wait_graph.get(current, ()))
+
+    def create_node(
+        self,
+        title: str,
+        *,
+        project: str = "",
+        parent_id: Optional[str] = None,
+        discovered_from: Optional[str] = None,
+        depends_on: Optional[list[str]] = None,
+        root_task_id: Optional[str] = None,
+        plan: str = "",
+        status: str = "pending",
+        assignee: Optional[str] = None,
+        actor: str = "user",
+        reason: str = "created",
+        node_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Create a new task graph node, optional edges, and its v1 revision."""
+        clean_title = title.strip()
+        if not clean_title:
+            raise InvalidValueError("Node title must not be empty.")
+        self._validate_status(status)
+
+        now = _utc_now_iso()
+        deps = [d.strip() for d in (depends_on or []) if d and d.strip()]
+
+        with self._connect() as conn:
+            parent_node: Optional[dict[str, Any]] = None
+            if parent_id is not None:
+                parent_node = self._fetch_node_or_raise(conn, parent_id)
+            if discovered_from is not None:
+                self._fetch_node_or_raise(conn, discovered_from)
+            for dep_id in deps:
+                self._fetch_node_or_raise(conn, dep_id)
+
+            effective_project = project.strip() if project else ""
+            if not effective_project and parent_node is not None:
+                effective_project = parent_node["project"]
+
+            effective_root_task_id = root_task_id
+            if effective_root_task_id is None and parent_node is not None:
+                effective_root_task_id = parent_node["root_task_id"]
+
+            if node_id is not None:
+                nid = node_id.strip()
+                if not nid:
+                    raise InvalidValueError("node_id must not be empty when provided.")
+                if conn.execute("SELECT 1 FROM nodes WHERE id = ?", (nid,)).fetchone():
+                    raise InvalidValueError(f"Node '{nid}' already exists.")
+            else:
+                nid = _generate_node_id()
+                while conn.execute("SELECT 1 FROM nodes WHERE id = ?", (nid,)).fetchone():
+                    nid = _generate_node_id()
+
+            conn.execute(
+                """
+                INSERT INTO nodes (
+                    id, project, root_task_id, parent_id, discovered_from,
+                    title, plan, status, assignee, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                """,
+                (
+                    nid,
+                    effective_project,
+                    effective_root_task_id,
+                    parent_id,
+                    discovered_from,
+                    clean_title,
+                    plan or "",
+                    status,
+                    assignee,
+                    now,
+                    now,
+                ),
+            )
+
+            for dep_id in deps:
+                self._validate_edge_acyclic(conn, nid, dep_id, "depends_on")
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO edges (from_id, to_id, kind, created_at)
+                    VALUES (?, ?, 'depends_on', ?)
+                    """,
+                    (nid, dep_id, now),
+                )
+
+            if discovered_from is not None:
+                self._validate_edge_acyclic(conn, nid, discovered_from, "discovered_from")
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO edges (from_id, to_id, kind, created_at)
+                    VALUES (?, ?, 'discovered_from', ?)
+                    """,
+                    (nid, discovered_from, now),
+                )
+
+            node = self._fetch_node_or_raise(conn, nid)
+            initial_changes = {
+                field: {"from": None, "to": node[field]}
+                for field in TRACKED_FIELDS
+                if node[field] not in (None, "")
+            }
+            conn.execute(
+                """
+                INSERT INTO revisions (
+                    node_id, version, changed_at, actor, reason, changes_json, snapshot_json
+                ) VALUES (?, 1, ?, ?, ?, ?, ?)
+                """,
+                (
+                    nid,
+                    now,
+                    actor or "user",
+                    reason or "created",
+                    json.dumps(initial_changes, sort_keys=True),
+                    json.dumps(node, sort_keys=True),
+                ),
+            )
+            return node
+
+    def update_node(
+        self,
+        node_id: str,
+        *,
+        title: str | _UnsetType = _UNSET,
+        plan: str | _UnsetType = _UNSET,
+        status: str | _UnsetType = _UNSET,
+        parent_id: Optional[str] | _UnsetType = _UNSET,
+        assignee: Optional[str] | _UnsetType = _UNSET,
+        project: str | _UnsetType = _UNSET,
+        root_task_id: Optional[str] | _UnsetType = _UNSET,
+        reason: str = "",
+        actor: str = "user",
+    ) -> dict[str, Any]:
+        """Update tracked fields on a node, bump version, and append a revision diff."""
+        with self._connect() as conn:
+            current = self._fetch_node_or_raise(conn, node_id)
+
+            proposed: dict[str, Any] = {}
+            if not isinstance(title, _UnsetType):
+                clean_title = title.strip()
+                if not clean_title:
+                    raise InvalidValueError("Node title must not be empty.")
+                proposed["title"] = clean_title
+            if not isinstance(plan, _UnsetType):
+                proposed["plan"] = plan if plan is not None else ""
+            if not isinstance(status, _UnsetType):
+                self._validate_status(status)
+                proposed["status"] = status
+            if not isinstance(parent_id, _UnsetType):
+                self._validate_parent_acyclic(conn, node_id, parent_id)
+                proposed["parent_id"] = parent_id
+            if not isinstance(assignee, _UnsetType):
+                proposed["assignee"] = assignee
+            if not isinstance(project, _UnsetType):
+                proposed["project"] = project.strip() if project else ""
+            if not isinstance(root_task_id, _UnsetType):
+                proposed["root_task_id"] = root_task_id
+
+            changes: dict[str, dict[str, Any]] = {}
+            for field, new_val in proposed.items():
+                old_val = current[field]
+                if old_val != new_val:
+                    changes[field] = {"from": old_val, "to": new_val}
+
+            if not changes:
+                return current
+
+            now = _utc_now_iso()
+            next_version = current["version"] + 1
+            updated_values = {**current, **proposed, "version": next_version, "updated_at": now}
+
+            conn.execute(
+                """
+                UPDATE nodes
+                SET title = ?,
+                    plan = ?,
+                    status = ?,
+                    parent_id = ?,
+                    assignee = ?,
+                    project = ?,
+                    root_task_id = ?,
+                    version = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    updated_values["title"],
+                    updated_values["plan"],
+                    updated_values["status"],
+                    updated_values["parent_id"],
+                    updated_values["assignee"],
+                    updated_values["project"],
+                    updated_values["root_task_id"],
+                    next_version,
+                    now,
+                    node_id,
+                ),
+            )
+
+            updated_node = self._fetch_node_or_raise(conn, node_id)
+            conn.execute(
+                """
+                INSERT INTO revisions (
+                    node_id, version, changed_at, actor, reason, changes_json, snapshot_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    node_id,
+                    next_version,
+                    now,
+                    actor or "user",
+                    reason or "",
+                    json.dumps(changes, sort_keys=True),
+                    json.dumps(updated_node, sort_keys=True),
+                ),
+            )
+            return updated_node
+
+    def add_edge(self, from_id: str, to_id: str, kind: str) -> dict[str, Any]:
+        """Add a directed edge between two nodes, enforcing DAG acyclicity."""
+        if kind not in VALID_EDGE_KINDS:
+            raise InvalidValueError(
+                f"Invalid edge kind '{kind}'. Valid kinds: {', '.join(VALID_EDGE_KINDS)}"
+            )
+
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            self._fetch_node_or_raise(conn, from_id)
+            self._fetch_node_or_raise(conn, to_id)
+            self._validate_edge_acyclic(conn, from_id, to_id, kind)
+
+            existing = conn.execute(
+                "SELECT * FROM edges WHERE from_id = ? AND to_id = ? AND kind = ?",
+                (from_id, to_id, kind),
+            ).fetchone()
+            if existing is not None:
+                return self._row_to_edge(existing)
+
+            conn.execute(
+                """
+                INSERT INTO edges (from_id, to_id, kind, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (from_id, to_id, kind, now),
+            )
+            row = conn.execute(
+                "SELECT * FROM edges WHERE from_id = ? AND to_id = ? AND kind = ?",
+                (from_id, to_id, kind),
+            ).fetchone()
+            assert row is not None
+            return self._row_to_edge(row)
+
+    def get_node(self, node_id: str) -> Optional[dict[str, Any]]:
+        """Return a single node dict by ID, or None if not found."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+            return self._row_to_node(row) if row is not None else None
+
+    def get_graph(
+        self,
+        *,
+        project: Optional[str] = None,
+        root_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Return nodes (with recursive progress rollups), edges, and summary counts."""
+        with self._connect() as conn:
+            all_nodes = [
+                self._row_to_node(row)
+                for row in conn.execute("SELECT * FROM nodes ORDER BY created_at ASC, id ASC")
+            ]
+            all_edges = [
+                self._row_to_edge(row)
+                for row in conn.execute("SELECT * FROM edges ORDER BY created_at ASC")
+            ]
+
+        nodes_by_id = {n["id"]: n for n in all_nodes}
+        children_by_parent: dict[Optional[str], list[str]] = {}
+        for n in all_nodes:
+            children_by_parent.setdefault(n["parent_id"], []).append(n["id"])
+
+        # Compute recursive leaf-unit progress rollups for every node in the full tree.
+        rollup_cache: dict[str, tuple[int, int]] = {}
+
+        def _compute_rollup(nid: str, visiting: set[str]) -> tuple[int, int]:
+            if nid in rollup_cache:
+                return rollup_cache[nid]
+            if nid in visiting:
+                return (0, 0)
+            visiting.add(nid)
+            children = children_by_parent.get(nid, [])
+            if not children:
+                done = 1 if nodes_by_id[nid]["status"] == "done" else 0
+                result = (done, 1)
+            else:
+                done_sum = 0
+                total_sum = 0
+                for child_id in children:
+                    c_done, c_total = _compute_rollup(child_id, visiting)
+                    done_sum += c_done
+                    total_sum += c_total
+                result = (done_sum, total_sum)
+            visiting.remove(nid)
+            rollup_cache[nid] = result
+            return result
+
+        for nid in nodes_by_id:
+            _compute_rollup(nid, set())
+
+        # Determine selected node IDs based on root_id and project filters.
+        selected_ids: set[str]
+        if root_id is not None:
+            if root_id not in nodes_by_id:
+                raise NodeNotFoundError(f"Node '{root_id}' not found.")
+            selected_ids = set()
+            stack = [root_id]
+            while stack:
+                curr = stack.pop()
+                if curr in selected_ids:
+                    continue
+                selected_ids.add(curr)
+                stack.extend(children_by_parent.get(curr, []))
+        else:
+            selected_ids = set(nodes_by_id.keys())
+
+        if project is not None and project != "":
+            selected_ids = {
+                nid for nid in selected_ids if nodes_by_id[nid]["project"] == project
+            }
+
+        enriched_nodes: list[dict[str, Any]] = []
+        status_counts = {s: 0 for s in VALID_STATUSES}
+        for n in all_nodes:
+            if n["id"] not in selected_ids:
+                continue
+            done_count, total_count = rollup_cache[n["id"]]
+            pct = round((done_count / total_count) * 100.0, 1) if total_count > 0 else 0.0
+            enriched = {
+                **n,
+                "done_count": done_count,
+                "total_count": total_count,
+                "percent_complete": pct,
+                "child_count": len(children_by_parent.get(n["id"], [])),
+            }
+            enriched_nodes.append(enriched)
+            status_counts[n["status"]] = status_counts.get(n["status"], 0) + 1
+
+        filtered_edges = [
+            e
+            for e in all_edges
+            if e["from_id"] in selected_ids and e["to_id"] in selected_ids
+        ]
+
+        total_nodes = len(enriched_nodes)
+        done_nodes = status_counts["done"]
+        summary_pct = round((done_nodes / total_nodes) * 100.0, 1) if total_nodes > 0 else 0.0
+        summary = {
+            "total": total_nodes,
+            **status_counts,
+            "percent_complete": summary_pct,
+        }
+
+        return {
+            "nodes": enriched_nodes,
+            "edges": filtered_edges,
+            "summary": summary,
+        }
+
+    def get_ready_nodes(self, *, project: Optional[str] = None) -> list[dict[str, Any]]:
+        """Return pending nodes whose prerequisites are all done and not blocked."""
+        with self._connect() as conn:
+            all_nodes = [
+                self._row_to_node(row)
+                for row in conn.execute("SELECT * FROM nodes ORDER BY created_at ASC, id ASC")
+            ]
+            all_edges = [
+                self._row_to_edge(row)
+                for row in conn.execute("SELECT * FROM edges")
+            ]
+
+        status_by_id = {n["id"]: n["status"] for n in all_nodes}
+        prereqs_by_node: dict[str, set[str]] = {}
+        for edge in all_edges:
+            if edge["kind"] == "depends_on":
+                prereqs_by_node.setdefault(edge["from_id"], set()).add(edge["to_id"])
+            elif edge["kind"] == "blocks":
+                prereqs_by_node.setdefault(edge["to_id"], set()).add(edge["from_id"])
+
+        ready: list[dict[str, Any]] = []
+        for node in all_nodes:
+            if node["status"] != "pending":
+                continue
+            if project is not None and project != "" and node["project"] != project:
+                continue
+            prereqs = prereqs_by_node.get(node["id"], set())
+            if all(status_by_id.get(pid) == "done" for pid in prereqs):
+                ready.append(node)
+        return ready
+
+    def get_history(self, node_id: str) -> list[dict[str, Any]]:
+        """Return ordered revision history (v1 -> current) for a node."""
+        with self._connect() as conn:
+            self._fetch_node_or_raise(conn, node_id)
+            rows = conn.execute(
+                "SELECT * FROM revisions WHERE node_id = ? ORDER BY version ASC, id ASC",
+                (node_id,),
+            ).fetchall()
+            return [self._row_to_revision(row) for row in rows]
+
+    def render_tree_text(
+        self,
+        *,
+        root_id: Optional[str] = None,
+        project: Optional[str] = None,
+    ) -> str:
+        """Render an indented Unicode tree with status icons, progress, and version badges."""
+        graph = self.get_graph(project=project, root_id=root_id)
+        nodes = graph["nodes"]
+        if not nodes:
+            return "(empty graph)"
+
+        nodes_by_id = {n["id"]: n for n in nodes}
+        children_by_parent: dict[Optional[str], list[dict[str, Any]]] = {}
+        for n in nodes:
+            parent_key = n["parent_id"] if n["parent_id"] in nodes_by_id else None
+            children_by_parent.setdefault(parent_key, []).append(n)
+
+        roots = [nodes_by_id[root_id]] if root_id and root_id in nodes_by_id else children_by_parent.get(None, [])
+
+        def _format_node(node: dict[str, Any]) -> str:
+            icon = STATUS_ICONS.get(node["status"], "?")
+            parts = [f"{icon} [{node['id']}] {node['title']}"]
+            if node["child_count"] > 0:
+                parts.append(f"({node['done_count']}/{node['total_count']})")
+            if node["version"] > 1:
+                parts.append(f"v{node['version']}")
+            if node.get("assignee"):
+                parts.append(f"@{node['assignee']}")
+            return " ".join(parts)
+
+        lines: list[str] = []
+
+        def _walk(node: dict[str, Any], prefix: str, is_last: bool, is_root: bool) -> None:
+            if is_root:
+                lines.append(_format_node(node))
+                child_prefix = ""
+            else:
+                connector = "└── " if is_last else "├── "
+                lines.append(f"{prefix}{connector}{_format_node(node)}")
+                child_prefix = prefix + ("    " if is_last else "│   ")
+
+            children = children_by_parent.get(node["id"], [])
+            for idx, child in enumerate(children):
+                _walk(child, child_prefix, idx == len(children) - 1, is_root=False)
+
+        for idx, root in enumerate(roots):
+            _walk(root, "", idx == len(roots) - 1, is_root=True)
+
+        return "\n".join(lines)
+
+    def export_mermaid(
+        self,
+        *,
+        root_id: Optional[str] = None,
+        project: Optional[str] = None,
+    ) -> str:
+        """Export the graph as a Mermaid `flowchart TD` diagram."""
+        graph = self.get_graph(project=project, root_id=root_id)
+        nodes = graph["nodes"]
+        edges = graph["edges"]
+        nodes_by_id = {n["id"]: n for n in nodes}
+
+        lines: list[str] = ["flowchart TD"]
+
+        for n in nodes:
+            safe_title = n["title"].replace('"', "'").replace("\n", " ")
+            extras: list[str] = []
+            if n["child_count"] > 0:
+                extras.append(f"{n['done_count']}/{n['total_count']}")
+            if n["version"] > 1:
+                extras.append(f"v{n['version']}")
+            suffix = f" ({', '.join(extras)})" if extras else ""
+            label = f"{n['id']}: {safe_title}{suffix}"
+            lines.append(f'    {n["id"]}["{label}"]')
+
+        # Hierarchy edges
+        for n in nodes:
+            if n["parent_id"] and n["parent_id"] in nodes_by_id:
+                lines.append(f"    {n['parent_id']} --> {n['id']}")
+
+        # Dependency / discovery / supersedes edges
+        for e in edges:
+            lines.append(f"    {e['from_id']} -.->|{e['kind']}| {e['to_id']}")
+
+        lines.extend(
+            [
+                "    classDef pending fill:#1e293b,stroke:#94a3b8,color:#f8fafc",
+                "    classDef in_progress fill:#1e3a8a,stroke:#60a5fa,color:#eff6ff",
+                "    classDef blocked fill:#7f1d1d,stroke:#f87171,color:#fef2f2",
+                "    classDef done fill:#14532d,stroke:#4ade80,color:#f0fdf4",
+                "    classDef cancelled fill:#374151,stroke:#6b7280,color:#9ca3af",
+                "    classDef superseded fill:#4c1d95,stroke:#a78bfa,color:#f5f3ff",
+            ]
+        )
+
+        for n in nodes:
+            lines.append(f"    class {n['id']} {n['status']}")
+
+        return "\n".join(lines)
