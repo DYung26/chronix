@@ -1504,6 +1504,7 @@ def help_command(args: list[str]) -> int:
         ("graph <add|update|show|history|ready> ...", "Manage progressive subtask DAGs and task evolution history"),
         ("meta [<task_id>] [k=v ...] [--remove k] [--source <name>]", "Set or remove metadata; run with no args to be prompted"),
         ("mode <task_id> <mode> [--source <name>]", "Set execution mode (atomic|flex|contiguous_preferred)"),
+        ("notify <status|send> ...", "Check Notify WhatsApp gateway status or send an alert"),
         ("track <task_id> <auto|primary|secondary> [--source <name>]", "Set which timeline (primary/secondary) a task belongs to"),
         ("rename <task_id> <title> [--source <name>]", "Rename a task"),
         ("schedule [days] | <start>-<end> | from <day> [to <count>]", "Display multi-day schedule, a day range, or a forecast from a future day"),
@@ -3353,7 +3354,8 @@ def _graph_update_command(args: list[str]) -> int:
 
     usage = (
         "Usage: graph update <id> [--title <t>] [--status <s>] [--plan <text>] "
-        "[--parent <id>] [--assignee <name>] [--project <p>] [--root-task <id>] [--reason <why>]"
+        "[--parent <id>] [--assignee <name>] [--project <p>] [--root-task <id>] "
+        "[--reason <why>] [--notify]"
     )
     try:
         positionals, flags = _parse_graph_flags(
@@ -3369,6 +3371,7 @@ def _graph_update_command(args: list[str]) -> int:
                 "--reason",
                 "--actor",
             },
+            bool_flags={"--notify"},
         )
     except ValueError as e:
         print_error(str(e))
@@ -3410,6 +3413,30 @@ def _graph_update_command(args: list[str]) -> int:
     print_success(
         f"Updated [{node['id']}] {node['title']} [status={node['status']}, v{node['version']}]"
     )
+
+    status_became_blocked = kwargs.get("status") == "blocked"
+    explicit_notify = bool(flags.get("--notify", False))
+    if node["status"] == "blocked" and (status_became_blocked or explicit_notify):
+        try:
+            from chronix.config import ChronixConfig
+            from chronix.integrations.notify import NotifyClient
+
+            config = ChronixConfig.load_or_default()
+            should_notify = (
+                (config.notify.enabled and config.notify.notify_on_blocked)
+                or explicit_notify
+            )
+            if should_notify:
+                client = NotifyClient(config.notify)
+                result = client.send_task_blocked(node, reason=kwargs.get("reason", ""))
+                if result.get("skipped"):
+                    if explicit_notify:
+                        print_warning("Notify is disabled in configuration; skipped WhatsApp alert.")
+                else:
+                    print_info(f"Sent WhatsApp alert for blocked node [{node['id']}].")
+        except Exception as exc:
+            print_warning(f"Failed to send blocked-task WhatsApp alert: {exc}")
+
     return 0
 
 
@@ -3546,5 +3573,128 @@ def graph_command(args: list[str]) -> int:
     handler = handlers.get(subcmd)
     if handler is None:
         print_error(f"Unknown graph subcommand: '{subcmd}'. Expected: add, update, show, history, ready")
+        return 1
+    return handler(rest)
+
+
+def _notify_status_command(args: list[str]) -> int:
+    from chronix.config import ChronixConfig
+    from chronix.integrations.notify import NotifyClient
+
+    if args:
+        print_error("Usage: notify status")
+        return 1
+
+    try:
+        config = ChronixConfig.load_or_default()
+    except Exception as exc:
+        print_error(f"Failed to load configuration: {exc}")
+        return 1
+
+    notify_cfg = config.notify
+    client = NotifyClient(notify_cfg)
+
+    if notify_cfg.api_key:
+        api_key_state = "configured (config)"
+    elif notify_cfg.effective_api_key():
+        api_key_state = "configured (NOTIFY_API_KEY env)"
+    else:
+        api_key_state = "not set"
+
+    console.print("[bold]Notify Gateway Status[/bold]")
+    console.print(f"  Enabled:           {notify_cfg.enabled}")
+    console.print(f"  Configured:        {client.is_configured()}")
+    console.print(f"  API URL:           {notify_cfg.effective_api_url()}")
+    console.print(f"  API Key:           {api_key_state}")
+    console.print(f"  Source:            {notify_cfg.source}")
+    console.print(f"  Recipient:         {notify_cfg.recipient or '(default allowlist)'}")
+    console.print(f"  Notify on blocked: {notify_cfg.notify_on_blocked}")
+    return 0
+
+
+def _notify_send_command(args: list[str]) -> int:
+    from chronix.config import ChronixConfig
+    from chronix.integrations.notify import VALID_TEMPLATES, NotifyClient, NotifyError
+
+    usage = (
+        "Usage: notify send <title> <body> "
+        "[--template alert|event|message|health] [--key <idempotency_key>] [--recipient <phone>]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={"--template", "--key", "--recipient", "--source"},
+        )
+    except ValueError as exc:
+        print_error(str(exc))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if len(positionals) < 2:
+        print_error("Both <title> and <body> are required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    title = positionals[0]
+    body = " ".join(positionals[1:])
+    template = flags.get("--template", "alert")
+    if template not in VALID_TEMPLATES:
+        print_error(f"Invalid template '{template}'. Expected one of: {', '.join(VALID_TEMPLATES)}")
+        return 1
+
+    try:
+        config = ChronixConfig.load_or_default()
+        client = NotifyClient(config.notify)
+        result = client.send(
+            template,
+            title,
+            body,
+            idempotency_key=flags.get("--key"),
+            recipient=flags.get("--recipient"),
+            source=flags.get("--source"),
+        )
+    except NotifyError as exc:
+        print_error(str(exc))
+        return 1
+    except Exception as exc:
+        print_error(f"Failed to send notification: {exc}")
+        return 1
+
+    if result.get("skipped"):
+        print_warning("Notify is disabled in configuration; notification was skipped.")
+        return 0
+
+    notif_id = result.get("id") or result.get("notificationId")
+    if notif_id:
+        print_success(f"Notification sent via template '{template}' (id={notif_id}).")
+    else:
+        print_success(f"Notification sent via template '{template}'.")
+    return 0
+
+
+def notify_command(args: list[str]) -> int:
+    """
+    Notify command: Inspect Notify gateway status or send WhatsApp notifications.
+
+    Subcommands:
+      notify status
+      notify send <title> <body> [--template alert|event|message|health] [--key <idempotency_key>]
+    """
+    if not args or args[0] in ("-h", "--help", "help"):
+        console.print("[bold]Usage:[/bold]")
+        console.print("  notify status")
+        console.print(
+            "  notify send <title> <body> [--template alert|event|message|health] [--key <idempotency_key>]"
+        )
+        return 0
+
+    subcmd, rest = args[0], args[1:]
+    handlers = {
+        "status": _notify_status_command,
+        "send": _notify_send_command,
+    }
+    handler = handlers.get(subcmd)
+    if handler is None:
+        print_error(f"Unknown notify subcommand: '{subcmd}'. Expected: status, send")
         return 1
     return handler(rest)

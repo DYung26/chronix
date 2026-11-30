@@ -1,11 +1,14 @@
 """User configuration and settings management."""
 
 from datetime import time, timedelta
+import os
 from pathlib import Path
 from typing import Optional, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 import tomllib
 import tomli_w
+
+DEFAULT_NOTIFY_API_URL = "http://127.0.0.1:3000"
 
 
 class TimeBlockConfig(BaseModel):
@@ -262,6 +265,63 @@ class SourceRef(BaseModel):
         return self.project_name
 
 
+class NotifyConfig(BaseModel):
+    """Configuration for the private Notify (WhatsApp) HTTP gateway."""
+
+    enabled: bool = Field(default=False, description="Enable outbound Notify WhatsApp alerts")
+    api_url: str = Field(
+        default=DEFAULT_NOTIFY_API_URL,
+        description="Base URL of the Notify HTTP gateway (fallback: NOTIFY_API_URL env var)",
+    )
+    api_key: Optional[str] = Field(
+        default=None,
+        description="Bearer API key for Notify (fallback: NOTIFY_API_KEY env var)",
+    )
+    source: str = Field(default="chronix", description="Default notification source identifier")
+    recipient: Optional[str] = Field(
+        default=None,
+        description="Optional override recipient phone number (must be on Notify's allowlist)",
+    )
+    timeout_seconds: float = Field(
+        default=10.0,
+        gt=0,
+        description="HTTP request timeout in seconds when calling Notify",
+    )
+    notify_on_blocked: bool = Field(
+        default=True,
+        description="Automatically send an alert when a graph node status becomes blocked",
+    )
+
+    @field_validator("api_key", "recipient")
+    @classmethod
+    def normalize_optional_str(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+    @field_validator("api_url", "source")
+    @classmethod
+    def normalize_required_str(cls, v: str) -> str:
+        return v.strip()
+
+    def effective_api_url(self) -> str:
+        """Resolve the Notify base URL with NOTIFY_API_URL env fallback when unset."""
+        if "api_url" in self.model_fields_set and self.api_url:
+            return self.api_url.rstrip("/")
+        env_url = os.environ.get("NOTIFY_API_URL", "").strip()
+        if env_url:
+            return env_url.rstrip("/")
+        return (self.api_url or DEFAULT_NOTIFY_API_URL).rstrip("/")
+
+    def effective_api_key(self) -> Optional[str]:
+        """Resolve the Notify API key with NOTIFY_API_KEY env fallback when unset."""
+        if self.api_key:
+            return self.api_key
+        env_key = os.environ.get("NOTIFY_API_KEY", "").strip()
+        return env_key or None
+
+
 class ChronixConfig(BaseModel):
     """Root configuration for chronix."""
 
@@ -269,6 +329,7 @@ class ChronixConfig(BaseModel):
     google_docs: GoogleDocsConfig = Field(default_factory=GoogleDocsConfig)
     projects: list[ProjectConfig] = Field(default_factory=list, description="Projects to sync, each with one or more sources")
     startup: StartupConfig = Field(default_factory=StartupConfig)
+    notify: NotifyConfig = Field(default_factory=NotifyConfig)
 
     @model_validator(mode="after")
     def validate_project_name_uniqueness(self):

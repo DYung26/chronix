@@ -11,6 +11,7 @@ from chronix.config.settings import (
     TimeBlockConfig,
     WorkWindowConfig,
     StartupConfig,
+    NotifyConfig,
 )
 from chronix.config.converters import (
     config_to_time_blocks,
@@ -29,6 +30,7 @@ __all__ = [
     "TimeBlockConfig",
     "WorkWindowConfig",
     "StartupConfig",
+    "NotifyConfig",
     "config_to_time_blocks",
     "get_work_window",
     "get_work_windows",
