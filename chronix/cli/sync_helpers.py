@@ -45,6 +45,11 @@ def classify_sync_error(error: Exception) -> SyncErrorType:
     
     Returns SyncErrorType indicating how to handle the error.
     """
+    from chronix.integrations.google_docs.tabs import RootTabNotFoundError
+
+    if isinstance(error, RootTabNotFoundError):
+        return SyncErrorType.NON_RETRYABLE
+
     error_str = str(error).lower()
     error_type = type(error).__name__
     
@@ -85,6 +90,7 @@ def _sync_single_source_with_retries(
     source: 'SourceRef',
     client: Any,
     tz: timezone = timezone.utc,
+    doc_cache: Optional[dict[str, Any]] = None,
 ) -> tuple[DocumentSyncResult, Optional[Any], list]:
     """
     Sync a single configured source (Google Docs or local file) with retry logic.
@@ -100,6 +106,9 @@ def _sync_single_source_with_retries(
     `client` must already be constructed for this source (see
     chronix.integrations.factory.get_client) and, for google_docs,
     authenticated -- local_files has no authentication step.
+
+    `doc_cache` is an optional per-sync-pass mapping of ``document_id -> raw_doc``
+    so multiple projects sharing one Google Doc only fetch it once per sync run.
 
     Returns (result, project, meetings) where project and meetings are None on failure.
     """
@@ -123,17 +132,34 @@ def _sync_single_source_with_retries(
     last_error = None
     for attempt in range(MAX_RETRIES):
         try:
-            raw = fetch_raw_document(client, source)
+            if source.type == "google_docs" and doc_cache is not None and doc_id in doc_cache:
+                raw = doc_cache[doc_id]
+            else:
+                raw = fetch_raw_document(client, source)
+                if source.type == "google_docs" and doc_cache is not None:
+                    doc_cache[doc_id] = raw
+
             if source.type == "local_files":
                 doc_structure = parser.parse_document(raw, doc_id)
             else:
-                doc_structure = parser.parse_document(raw)
+                doc_structure = parser.parse_document(
+                    raw,
+                    root_tab_id=source.root_tab_id,
+                    project_tab=source.project_tab,
+                )
 
-            project_name = doc_structure.title
+            is_tab_scoped = bool(source.root_tab_id or source.project_tab)
+            project_name = source.project_name if is_tab_scoped else doc_structure.title
             tasks = deriver.derive_todo_list(doc_structure.to_dict(), source=source.type)
             meetings = parse_document_meetings(doc_structure.to_dict(), tz=tz)
 
-            writer = get_writer_for_client(source.type, client, tz=tz)
+            writer = get_writer_for_client(
+                source.type,
+                client,
+                tz=tz,
+                root_tab_id=source.root_tab_id,
+                project_tab=source.project_tab,
+            )
             tasks = writer.backfill_missing_ids(doc_id, tasks, source_data=backfill_source_data(raw, source))
 
             project_todo = ProjectTodoList(

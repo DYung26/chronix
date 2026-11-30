@@ -1,7 +1,7 @@
 """Command implementations for the chronix CLI."""
 
 from datetime import datetime, timezone, timedelta, date, time
-from typing import Optional
+from typing import Any, Optional
 from pathlib import Path
 import json
 from zoneinfo import ZoneInfo
@@ -417,10 +417,13 @@ def sync_command(args: list[str]) -> int:
         projects = []
         all_meetings = []
         results = []
+        doc_cache: dict[str, Any] = {}
 
         for source in sources_to_sync:
             source_client = _context._ensure_google_client() if source.type == "google_docs" else get_client(source)
-            result, project, meetings = _sync_single_source_with_retries(source, source_client, tz=tz)
+            result, project, meetings = _sync_single_source_with_retries(
+                source, source_client, tz=tz, doc_cache=doc_cache
+            )
             results.append(result)
 
             if result.outcome.value == "success":
@@ -1353,7 +1356,17 @@ def tabs_command(args: list[str]) -> int:
         print_error(f"Failed to fetch document: {e}")
         return 1
 
-    structure = GoogleDocsParser().parse_document(doc)
+    from chronix.integrations.google_docs.tabs import RootTabNotFoundError
+
+    try:
+        structure = GoogleDocsParser().parse_document(
+            doc,
+            root_tab_id=source.root_tab_id,
+            project_tab=source.project_tab,
+        )
+    except RootTabNotFoundError as e:
+        print_error(str(e))
+        return 1
 
     if not structure.tabs:
         print_warning("No tabs found in this document.")
@@ -1697,7 +1710,7 @@ def add_command(args: list[str]) -> int:
     from chronix.core.writer import NewTask
 
     try:
-        writer = _get_task_writer(tz, source_type=source.type)
+        writer = _get_task_writer(tz, source_type=source.type, source=source)
         task_id = generate_task_id()
         writer.create_task(
             source.source_id,
@@ -1812,7 +1825,7 @@ def _add_command_interactive() -> int:
         return 1
 
     try:
-        writer = _get_task_writer(tz, source_type=source.type)
+        writer = _get_task_writer(tz, source_type=source.type, source=source)
         task_id = generate_task_id()
         writer.create_task(
             source.source_id,
@@ -1954,7 +1967,14 @@ def _display_continuous_timeline(day_schedule, work_start: datetime, work_end: d
 # ---------------------------------------------------------------------------
 
 
-def _get_task_writer(tz: ZoneInfo, source_type: str = "google_docs"):
+def _get_task_writer(
+    tz: ZoneInfo,
+    source_type: str = "google_docs",
+    *,
+    source: Optional[Any] = None,
+    root_tab_id: Optional[str] = None,
+    project_tab: Optional[str] = None,
+):
     """Return a TaskWriter for the given source type.
 
     For google_docs, this reuses the shared authenticated client (so a
@@ -1964,9 +1984,19 @@ def _get_task_writer(tz: ZoneInfo, source_type: str = "google_docs"):
     unchanged.
     """
     from chronix.integrations.factory import get_writer, get_writer_for_client
+    if source is not None:
+        source_type = source.type
+        root_tab_id = source.root_tab_id
+        project_tab = source.project_tab
     if source_type == "google_docs":
         client = _context._ensure_google_client()
-        return get_writer_for_client(source_type, client, tz=tz)
+        return get_writer_for_client(
+            source_type,
+            client,
+            tz=tz,
+            root_tab_id=root_tab_id,
+            project_tab=project_tab,
+        )
     return get_writer(source_type, tz=tz)
 
 
@@ -2123,7 +2153,7 @@ def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -
         return 1
 
     try:
-        writer = _get_task_writer(_configured_tz(config), source_type=source.type)
+        writer = _get_task_writer(_configured_tz(config), source_type=source.type, source=source)
         writer.update_task(source.source_id, task_id, update)
         _resync_project_sources(source.project_name, config)
         return 0
@@ -3215,7 +3245,7 @@ def delete_command(args: list[str]) -> int:
         return 1
 
     try:
-        writer = _get_task_writer(_configured_tz(config), source_type=source.type)
+        writer = _get_task_writer(_configured_tz(config), source_type=source.type, source=source)
         writer.delete_task(source.source_id, task_id)
         _resync_project_sources(source.project_name, config)
         print_success(f"Task '{task_id}' deleted.")

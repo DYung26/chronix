@@ -3,6 +3,7 @@
 from typing import Any
 
 from chronix.core.todo import TaskParser
+from chronix.integrations.google_docs.tabs import resolve_scoped_tabs
 
 # Google Docs' default Tab-indent increment for non-bulleted paragraphs, in
 # points. Used to convert paragraphStyle.indentStart into a discrete level
@@ -91,15 +92,30 @@ class DocumentStructure:
 class GoogleDocsParser:
     """Parser for extracting raw structural content from Google Docs API responses."""
 
-    def parse_document(self, doc: dict[str, Any]) -> DocumentStructure:
-        """Extract structural content from a Google Docs document with tabs support."""
+    def parse_document(
+        self,
+        doc: dict[str, Any],
+        *,
+        root_tab_id: str | None = None,
+        project_tab: str | None = None,
+    ) -> DocumentStructure:
+        """Extract structural content from a Google Docs document with tabs support.
+
+        Recursively traverses nested ``childTabs``. When ``root_tab_id`` or
+        ``project_tab`` is configured, scopes parsing strictly to that root tab
+        and its descendants, raising ``RootTabNotFoundError`` if not found.
+        """
         structure = DocumentStructure()
         structure.title = doc.get("title", "")
         structure.document_id = doc.get("documentId", "")
 
-        tabs = doc.get("tabs", [])
-        if tabs:
-            for tab_data in tabs:
+        scoped_tabs = resolve_scoped_tabs(
+            doc,
+            root_tab_id=root_tab_id,
+            project_tab=project_tab,
+        )
+        if scoped_tabs:
+            for tab_data in scoped_tabs:
                 parsed_tab = self._process_tab(tab_data)
                 if parsed_tab:
                     structure.tabs.append(parsed_tab)

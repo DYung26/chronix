@@ -50,7 +50,13 @@ def get_client(source: SourceRef) -> Any:
     raise ValueError(f"Unknown source type: {source.type}")
 
 
-def get_writer(source_type: str, tz: timezone = timezone.utc) -> TaskWriter:
+def get_writer(
+    source_type: str,
+    tz: timezone = timezone.utc,
+    *,
+    root_tab_id: str | None = None,
+    project_tab: str | None = None,
+) -> TaskWriter:
     """Return a TaskWriter for a source type.
 
     Google Docs' writer additionally needs an AuthStrategy, which callers
@@ -59,14 +65,21 @@ def get_writer(source_type: str, tz: timezone = timezone.utc) -> TaskWriter:
     """
     if source_type == "google_docs":
         from chronix.integrations.google_docs.writer import GoogleDocsTaskWriter
-        return GoogleDocsTaskWriter(tz=tz)
+        return GoogleDocsTaskWriter(tz=tz, root_tab_id=root_tab_id, project_tab=project_tab)
     if source_type == "local_files":
         from chronix.integrations.local_files.writer import LocalFileTaskWriter
         return LocalFileTaskWriter(tz=tz)
     raise ValueError(f"Unknown source type: {source_type}")
 
 
-def get_writer_for_client(source_type: str, client: Any, tz: timezone = timezone.utc) -> TaskWriter:
+def get_writer_for_client(
+    source_type: str,
+    client: Any,
+    tz: timezone = timezone.utc,
+    *,
+    root_tab_id: str | None = None,
+    project_tab: str | None = None,
+) -> TaskWriter:
     """Return a TaskWriter reusing an already-constructed client's auth/identity.
 
     Preferred over get_writer when a client for this source was already
@@ -75,7 +88,12 @@ def get_writer_for_client(source_type: str, client: Any, tz: timezone = timezone
     """
     if source_type == "google_docs":
         from chronix.integrations.google_docs.writer import GoogleDocsTaskWriter
-        return GoogleDocsTaskWriter(auth_strategy=client.auth_strategy, tz=tz)
+        return GoogleDocsTaskWriter(
+            auth_strategy=client.auth_strategy,
+            tz=tz,
+            root_tab_id=root_tab_id,
+            project_tab=project_tab,
+        )
     if source_type == "local_files":
         from chronix.integrations.local_files.writer import LocalFileTaskWriter
         return LocalFileTaskWriter(tz=tz)
