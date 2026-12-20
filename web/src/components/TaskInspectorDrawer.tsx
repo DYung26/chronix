@@ -566,7 +566,12 @@ export function TaskInspectorDrawer({
                 </div>
 
                 {/* Maestro Agent Delegation & Inline Task Composer */}
-                <TaskAgentComposer taskId={task.id} onToast={onToast} />
+                <TaskAgentComposer
+                  taskId={task.id}
+                  project={task.project}
+                  onTaskMutated={onMutated}
+                  onToast={onToast}
+                />
 
                 {/* Dependency Links */}
                 {(task.upstream.length > 0 || task.downstream.length > 0) && (

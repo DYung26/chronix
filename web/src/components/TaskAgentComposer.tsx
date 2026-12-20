@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot, RefreshCw, Send, Sparkles } from "lucide-react";
 import { api } from "../api/client";
 
 interface TaskAgentComposerProps {
   taskId: string;
+  project?: string | null;
+  onTaskMutated?: () => void;
   onToast: (kind: "success" | "error" | "info", title: string, detail?: string) => void;
 }
 
@@ -33,7 +35,12 @@ interface AgentRunItem {
   summary?: string;
 }
 
-export function TaskAgentComposer({ taskId, onToast }: TaskAgentComposerProps) {
+export function TaskAgentComposer({
+  taskId,
+  project,
+  onTaskMutated,
+  onToast,
+}: TaskAgentComposerProps) {
   const [available, setAvailable] = useState<boolean | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [agents, setAgents] = useState<AgentItem[]>([]);
@@ -46,6 +53,8 @@ export function TaskAgentComposer({ taskId, onToast }: TaskAgentComposerProps) {
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [loadingRuns, setLoadingRuns] = useState(false);
+  const syncedCompletedRunsRef = useRef<Set<string>>(new Set());
+  const initialLoadRef = useRef<boolean>(true);
 
   const loadCapabilities = useCallback(async () => {
     try {
@@ -69,13 +78,40 @@ export function TaskAgentComposer({ taskId, onToast }: TaskAgentComposerProps) {
     setLoadingRuns(true);
     try {
       const res = await api.listAgentRuns(taskId, 8);
-      setRuns(res.runs || []);
+      const nextRuns = res.runs || [];
+      setRuns(nextRuns);
+
+      const completedStatuses = new Set(["completed", "succeeded", "done"]);
+      let sawNewlyCompleted = false;
+      for (const r of nextRuns) {
+        const rid = String(r.run_id || r.id || "");
+        const st = String(r.status || "").toLowerCase();
+        if (rid && completedStatuses.has(st)) {
+          if (!syncedCompletedRunsRef.current.has(rid)) {
+            syncedCompletedRunsRef.current.add(rid);
+            if (!initialLoadRef.current) {
+              sawNewlyCompleted = true;
+            }
+          }
+        }
+      }
+      initialLoadRef.current = false;
+
+      if (sawNewlyCompleted) {
+        try {
+          await api.sync(project ? [project] : undefined);
+          onTaskMutated?.();
+          onToast("info", "Task synced after agent run completed");
+        } catch {
+          // Best-effort sync; user can still manually sync if auth is needed
+        }
+      }
     } catch {
       setRuns([]);
     } finally {
       setLoadingRuns(false);
     }
-  }, [taskId]);
+  }, [taskId, project, onTaskMutated, onToast]);
 
   useEffect(() => {
     loadCapabilities();
@@ -83,6 +119,8 @@ export function TaskAgentComposer({ taskId, onToast }: TaskAgentComposerProps) {
 
   useEffect(() => {
     setPrompt("");
+    initialLoadRef.current = true;
+    syncedCompletedRunsRef.current.clear();
     loadRuns();
   }, [taskId, loadRuns]);
 

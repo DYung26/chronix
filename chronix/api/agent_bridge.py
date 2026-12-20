@@ -72,9 +72,10 @@ try:
             "interfaces": interfaces,
         }, default=str))
     elif action == "runs":
-        limit = int(payload.get("limit") or 20)
-        runs = [r.model_dump(mode="json") for r in runtime.list_agent_runs(limit=limit)]
+        limit = max(1, int(payload.get("limit") or 20))
         task_id = payload.get("task_id")
+        fetch_limit = max(limit * 20, 200) if task_id else limit
+        runs = [r.model_dump(mode="json") for r in runtime.list_agent_runs(limit=fetch_limit)]
         if task_id:
             runs = [
                 r for r in runs
@@ -82,6 +83,7 @@ try:
                 or str(task_id) in str(r.get("objective") or "")
                 or str(task_id) in str(r.get("prompt") or "")
             ]
+        runs = runs[:limit]
         print(json.dumps({"ok": True, "available": True, "runs": runs}, default=str))
     elif action == "spawn":
         agent_id = payload["agent_id"]
