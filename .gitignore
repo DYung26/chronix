@@ -167,5 +167,7 @@ scripts/
 web/node_modules/
 web/tsconfig.tsbuildinfo
 .pnpm-store/
+!web/src/lib/
+!web/src/lib/**
 !chronix/web/dist/
 !chronix/web/dist/**
