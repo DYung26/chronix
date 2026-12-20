@@ -53,6 +53,7 @@ export function TaskAgentComposer({
   const [prompt, setPrompt] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [loadingRuns, setLoadingRuns] = useState(false);
+  const [expandedRunId, setExpandedRunId] = useState<string | null>(null);
   const syncedCompletedRunsRef = useRef<Set<string>>(new Set());
   const initialLoadRef = useRef<boolean>(true);
 
@@ -133,8 +134,16 @@ export function TaskAgentComposer({
   const handleAgentChange = (nextId: string) => {
     setAgentId(nextId);
     const nextAgent = agents.find((a) => a.agent_id === nextId);
+    const nextSupported =
+      nextAgent?.supported_interface_ids && nextAgent.supported_interface_ids.length > 0
+        ? nextAgent.supported_interface_ids
+        : interfaces.map((i) => i.interface_id);
     if (nextAgent?.default_interface_id) {
       setInterfaceId(nextAgent.default_interface_id);
+    } else if (nextSupported.includes(interfaceId)) {
+      // Keep current selection when still supported by the newly chosen agent
+    } else {
+      setInterfaceId(nextSupported[0] || "");
     }
   };
 
@@ -332,31 +341,52 @@ export function TaskAgentComposer({
           <div className="font-mono-tabular text-[10px] uppercase tracking-wider" style={{ color: "var(--ink-muted)" }}>
             Recent Agent Runs ({runs.length})
           </div>
-          {runs.slice(0, 4).map((r, i) => (
-            <div
-              key={r.run_id || r.id || i}
-              className="rounded-lg border px-2.5 py-2 text-[11px]"
-              style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-subtle)" }}
-            >
-              <div className="flex items-center justify-between gap-2 font-mono-tabular">
-                <span className="truncate font-semibold" style={{ color: "var(--primary)" }}>
-                  {r.agent_id || "agent"}
-                  {r.interface_id ? ` · ${r.interface_id}` : ""}
-                </span>
-                <span
-                  className="rounded px-1.5 py-0.5 text-[10px] uppercase"
-                  style={{ backgroundColor: "var(--bg-surface)", color: "var(--ink-secondary)" }}
-                >
-                  {r.status || "running"}
-                </span>
+          {runs.slice(0, 4).map((r, i) => {
+            const rid = String(r.run_id || r.id || i);
+            const isExpanded = expandedRunId === rid;
+            return (
+              <div
+                key={rid}
+                className="rounded-lg border px-2.5 py-2 text-[11px]"
+                style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-subtle)" }}
+              >
+                <div className="flex items-center justify-between gap-2 font-mono-tabular">
+                  <span className="truncate font-semibold" style={{ color: "var(--primary)" }}>
+                    {r.agent_id || "agent"}
+                    {r.interface_id ? ` · ${r.interface_id}` : ""}
+                  </span>
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[10px] uppercase"
+                    style={{ backgroundColor: "var(--bg-surface)", color: "var(--ink-secondary)" }}
+                  >
+                    {r.status || "running"}
+                  </span>
+                </div>
+                {r.summary && (
+                  <div className="mt-1">
+                    <p
+                      className={`text-[11px] leading-relaxed ${
+                        isExpanded ? "whitespace-pre-wrap break-words" : "line-clamp-2"
+                      }`}
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
+                      {r.summary}
+                    </p>
+                    {r.summary.length > 100 && (
+                      <button
+                        type="button"
+                        onClick={() => setExpandedRunId(isExpanded ? null : rid)}
+                        className="mt-1 text-[10px] font-medium hover:underline cursor-pointer"
+                        style={{ color: "var(--primary)" }}
+                      >
+                        {isExpanded ? "Show less" : "Expand response"}
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-              {r.summary && (
-                <p className="mt-1 line-clamp-2 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
-                  {r.summary}
-                </p>
-              )}
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
