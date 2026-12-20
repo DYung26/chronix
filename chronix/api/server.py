@@ -440,6 +440,22 @@ def make_handler(
                     self._send_json(_status_for_result(res), res)
                     return
 
+                if path == "/api/v1/agents/capabilities":
+                    from chronix.api.agent_bridge import get_agent_capabilities
+
+                    res = get_agent_capabilities()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/agents/runs":
+                    from chronix.api.agent_bridge import list_agent_runs
+
+                    task_id = (qs.get("task_id") or [None])[0] or None
+                    limit = _parse_int((qs.get("limit") or [None])[0], 20) or 20
+                    res = list_agent_runs(task_id=task_id, limit=limit)
+                    self._send_json(_status_for_result(res), res)
+                    return
+
                 self._send_json(404, {"ok": False, "error": "not found"})
             except Exception as e:
                 logger.exception("GET %s failed", path)
@@ -572,6 +588,60 @@ def make_handler(
                     callback_url = str(body.get("callback_url") or "").strip()
                     res = service.complete_google_auth(state=state, callback_url=callback_url)
                     self._send_json(_status_for_result(res), res)
+                    return
+
+                if path in ("/api/v1/agents/delegate", "/api/v1/agents/compose"):
+                    from chronix.api.agent_bridge import delegate_chronix_task
+
+                    task_id = str(body.get("task_id") or "").strip()
+                    agent_id = str(body.get("agent_id") or "").strip()
+                    interface_id = str(body.get("interface_id") or "").strip() or None
+                    instructions = str(body.get("instructions") or body.get("prompt") or "")
+                    mode = str(body.get("mode") or ("delegate" if path.endswith("/delegate") else "ask")).strip()
+                    workspace_path = str(body.get("workspace_path") or "").strip() or None
+                    if not task_id or not agent_id:
+                        self._send_json(
+                            400,
+                            {
+                                "ok": False,
+                                "error": "validation_error",
+                                "message": "task_id and agent_id are required.",
+                            },
+                        )
+                        return
+                    if mode not in ("delegate", "ask", "edit"):
+                        self._send_json(
+                            400,
+                            {
+                                "ok": False,
+                                "error": "validation_error",
+                                "message": "mode must be one of: delegate, ask, edit.",
+                            },
+                        )
+                        return
+                    if mode in ("ask", "edit") and not instructions.strip():
+                        self._send_json(
+                            400,
+                            {
+                                "ok": False,
+                                "error": "validation_error",
+                                "message": "prompt is required for ask/edit mode.",
+                            },
+                        )
+                        return
+                    task_res = service.get_task(task_id)
+                    if not task_res.get("ok"):
+                        self._send_json(_status_for_result(task_res), task_res)
+                        return
+                    res = delegate_chronix_task(
+                        task=task_res["task"],
+                        agent_id=agent_id,
+                        interface_id=interface_id,
+                        instructions=instructions,
+                        mode=mode,
+                        workspace_path=workspace_path,
+                    )
+                    self._send_json(_status_for_result(res, default_ok=201), res)
                     return
 
                 self._send_json(404, {"ok": False, "error": "not found"})
