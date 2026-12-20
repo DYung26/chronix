@@ -159,3 +159,6 @@ docs/
 tests/
 tests/
 scripts/
+
+# Playwright CLI artifacts
+.playwright-cli/
