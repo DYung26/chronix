@@ -57,6 +57,7 @@ def test_get_active_scheduled_tasks_returns_original_overlapping_intervals_and_d
     )
 
 
+
 def test_get_active_scheduled_tasks_requires_timezone_aware_now():
     service = CalendarSyncService(calendar_client=MagicMock())
 

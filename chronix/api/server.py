@@ -1,17 +1,22 @@
-"""Loopback-only HTTP server for desktop widgets, graph API, and local integrations."""
+"""Loopback-only HTTP server for the Chronix Web UI, desktop widgets, graph API, and local integrations."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import mimetypes
 import os
+import threading
+import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from chronix.api.graph_view import GRAPH_VIEW_HTML
 from chronix.api.service import ActiveTaskProvider, create_payload
+from chronix.api.web_service import WebAppService
 from chronix.core.graph import (
     CycleError,
     GraphError,
@@ -22,6 +27,7 @@ from chronix.core.graph import (
 )
 
 logger = logging.getLogger("chronix.api")
+
 ALLOWED_ORIGINS = frozenset(
     {
         "http://tauri.localhost",
@@ -31,11 +37,41 @@ ALLOWED_ORIGINS = frozenset(
     }
 )
 
+DEFAULT_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "dist"
+
+
+def _status_for_result(result: dict[str, Any], default_ok: int = 200) -> int:
+    if result.get("ok"):
+        return default_ok
+    err = result.get("error", "")
+    if err == "not_found":
+        return 404
+    if err in ("validation_error", "missing_fields"):
+        return 400
+    if err in ("would_exceed_estimate", "demo_mode"):
+        return 409
+    if err == "auth_error":
+        return 401
+    return 500
+
+
+def _parse_int(value: Optional[str], default: Optional[int] = None) -> Optional[int]:
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
 
 def make_handler(
     provider: ActiveTaskProvider,
+    web_service: Optional[WebAppService] = None,
+    static_dir: Optional[Path] = None,
     graph_store: Optional[TaskGraphStore] = None,
 ):
+    service = web_service if web_service is not None else WebAppService()
+    ui_dir = (static_dir if static_dir is not None else DEFAULT_STATIC_DIR).resolve()
     store_holder: dict[str, Optional[TaskGraphStore]] = {"store": graph_store}
 
     def _get_graph_store() -> TaskGraphStore:
@@ -77,22 +113,80 @@ def make_handler(
             self.end_headers()
             self.wfile.write(body)
 
-        def _read_json_body(self) -> dict[str, Any]:
-            raw_len = self.headers.get("Content-Length", "0")
+        def _read_json_body(self) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+            length_header = self.headers.get("Content-Length")
+            if not length_header:
+                return {}, None
             try:
-                length = int(raw_len)
-            except ValueError as exc:
-                raise InvalidValueError("Invalid Content-Length header") from exc
+                length = int(length_header)
+            except ValueError:
+                return None, "Invalid Content-Length header"
             if length <= 0:
-                return {}
+                return {}, None
+            if length > 2 * 1024 * 1024:
+                return None, "Request body too large"
             raw = self.rfile.read(length)
             try:
                 data = json.loads(raw.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-                raise InvalidValueError("Request body must be valid JSON") from exc
+            except Exception as e:
+                return None, f"Invalid JSON body: {e}"
             if not isinstance(data, dict):
-                raise InvalidValueError("Request JSON body must be an object")
-            return data
+                return None, "JSON body must be an object"
+            return data, None
+
+        def _serve_static(self, req_path: str) -> None:
+            if not ui_dir.is_dir():
+                self._send_json(
+                    404,
+                    {
+                        "ok": False,
+                        "error": "web_ui_not_built",
+                        "message": "Chronix Web UI bundle not found. Build it in web/ with `pnpm build`.",
+                    },
+                )
+                return
+
+            clean_rel = req_path.lstrip("/")
+            if not clean_rel:
+                clean_rel = "index.html"
+
+            candidate = (ui_dir / clean_rel).resolve()
+            # Prevent path traversal outside ui_dir
+            if not str(candidate).startswith(str(ui_dir)):
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+
+            if not candidate.is_file():
+                # SPA fallback for client-side routes (only when not requesting a specific missing file extension)
+                if "." not in Path(clean_rel).name:
+                    candidate = ui_dir / "index.html"
+                else:
+                    self._send_json(404, {"ok": False, "error": "not found"})
+                    return
+
+            if not candidate.is_file():
+                self._send_json(404, {"ok": False, "error": "not found"})
+                return
+
+            data = candidate.read_bytes()
+            mime, _ = mimetypes.guess_type(str(candidate))
+            content_type = mime or "application/octet-stream"
+            if content_type.startswith("text/") or content_type in (
+                "application/javascript",
+                "application/json",
+                "image/svg+xml",
+            ):
+                content_type = f"{content_type}; charset=utf-8"
+
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            if clean_rel.startswith("assets/"):
+                self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+            else:
+                self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
 
         def do_OPTIONS(self) -> None:
             origin = self.headers.get("Origin")
@@ -103,11 +197,7 @@ def make_handler(
                 return
 
             path = urlsplit(self.path).path
-            methods = (
-                "GET, POST, PATCH, OPTIONS"
-                if path.startswith("/api/graph")
-                else "GET, OPTIONS"
-            )
+            methods = "GET, OPTIONS" if path == "/api/v1/active-tasks" else "GET, POST, PATCH, DELETE, OPTIONS"
             self.send_response(204)
             self._send_cors_headers(methods=methods)
             self.send_header("Content-Length", "0")
@@ -116,7 +206,7 @@ def make_handler(
         def do_GET(self) -> None:
             parsed = urlsplit(self.path)
             path = parsed.path
-            query = parse_qs(parsed.query)
+            qs = parse_qs(parsed.query)
 
             if path == "/healthz":
                 self._send_json(200, {"ok": True, "service": "chronix-api"})
@@ -135,8 +225,8 @@ def make_handler(
                 return
 
             if path == "/api/graph":
-                project = query.get("project", [None])[0] or None
-                root_id = query.get("root_id", [None])[0] or None
+                project = qs.get("project", [None])[0] or None
+                root_id = qs.get("root_id", [None])[0] or None
                 try:
                     graph = _get_graph_store().get_graph(project=project, root_id=root_id)
                     self._send_json(
@@ -159,7 +249,7 @@ def make_handler(
                 return
 
             if path == "/api/graph/ready":
-                project = query.get("project", [None])[0] or None
+                project = qs.get("project", [None])[0] or None
                 try:
                     ready = _get_graph_store().get_ready_nodes(project=project)
                     self._send_json(
@@ -203,109 +293,325 @@ def make_handler(
                     )
                 return
 
-            self._send_json(404, {"ok": False, "error": "not found"})
+            if not path.startswith("/api/"):
+                self._serve_static(path)
+                return
+
+            try:
+                if path == "/api/v1/status":
+                    self._send_json(200, service.get_status())
+                    return
+
+                if path == "/api/v1/today":
+                    time_override = (qs.get("time") or [None])[0] or None
+                    split_param = (qs.get("split") or ["true"])[0].lower()
+                    split = split_param not in ("0", "false", "no")
+                    res = service.get_today(time_override=time_override, split=split)
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/schedule":
+                    days = _parse_int((qs.get("days") or [None])[0], 7) or 7
+                    start = _parse_int((qs.get("start") or [None])[0])
+                    end = _parse_int((qs.get("end") or [None])[0])
+                    from_day = _parse_int((qs.get("from_day") or [None])[0])
+                    count = _parse_int((qs.get("count") or [None])[0])
+                    res = service.get_schedule(
+                        days=days,
+                        day_range_start=start,
+                        day_range_end=end,
+                        forecast_from_day=from_day,
+                        forecast_count=count,
+                    )
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/tasks":
+                    res = service.list_tasks(
+                        project=(qs.get("project") or [None])[0] or None,
+                        status=(qs.get("status") or ["incomplete"])[0],
+                        track=(qs.get("track") or [None])[0] or None,
+                        mode=(qs.get("mode") or [None])[0] or None,
+                        q=(qs.get("q") or [None])[0] or None,
+                    )
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path.startswith("/api/v1/tasks/"):
+                    parts = [unquote(p) for p in path[len("/api/v1/tasks/") :].split("/") if p]
+                    if len(parts) == 1:
+                        res = service.get_task(parts[0])
+                        self._send_json(_status_for_result(res), res)
+                        return
+
+                if path == "/api/v1/projects":
+                    res = service.list_projects()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path.startswith("/api/v1/projects/") and path.endswith("/tabs"):
+                    project_name = unquote(path[len("/api/v1/projects/") : -len("/tabs")].strip("/"))
+                    res = service.list_project_tabs(project_name)
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/blocks":
+                    res = service.list_blocks()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/conflicts":
+                    res = service.list_conflicts()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/deadlines/preview":
+                    scope = (qs.get("scope") or ["all"])[0]
+                    target = (qs.get("target") or [None])[0]
+                    res = service.preview_deadlines(
+                        task_id=target if scope == "task" else None,
+                        project_token=target if scope == "project" else None,
+                        all_projects=(scope == "all"),
+                    )
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/config":
+                    res = service.get_config()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/auth/google/status":
+                    res = service.get_google_auth_status()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                self._send_json(404, {"ok": False, "error": "not found"})
+            except Exception as e:
+                logger.exception("GET %s failed", path)
+                self._send_json(500, {"ok": False, "error": "internal_error", "message": str(e)})
 
         def do_POST(self) -> None:
             path = urlsplit(self.path).path
-            if path != "/api/graph/nodes":
-                self._send_json(404, {"ok": False, "error": "not found"})
+            body, err = self._read_json_body()
+            if err is not None or body is None:
+                self._send_json(400, {"ok": False, "error": "validation_error", "message": err or "Bad request"})
                 return
 
             try:
-                body = self._read_json_body()
-                title = body.get("title", "")
-                if not isinstance(title, str):
-                    raise InvalidValueError("title must be a string")
-                depends_on = body.get("depends_on")
-                if depends_on is not None and not isinstance(depends_on, list):
-                    raise InvalidValueError("depends_on must be a list of node IDs")
+                if path == "/api/graph/nodes":
+                    try:
+                        title = body.get("title", "")
+                        if not isinstance(title, str):
+                            raise InvalidValueError("title must be a string")
+                        depends_on = body.get("depends_on")
+                        if depends_on is not None and not isinstance(depends_on, list):
+                            raise InvalidValueError("depends_on must be a list of node IDs")
+                        node = _get_graph_store().create_node(
+                            title,
+                            project=body.get("project") or "",
+                            parent_id=body.get("parent_id") or None,
+                            discovered_from=body.get("discovered_from") or None,
+                            depends_on=depends_on,
+                            root_task_id=body.get("root_task_id") or None,
+                            plan=body.get("plan") or "",
+                            status=body.get("status") or "pending",
+                            assignee=body.get("assignee") or None,
+                            actor=body.get("actor") or "user",
+                            reason=body.get("reason") or "created",
+                        )
+                        self._send_json(
+                            201,
+                            {"ok": True, "node": node},
+                            methods="GET, POST, PATCH, OPTIONS",
+                        )
+                    except NodeNotFoundError as exc:
+                        self._send_json(404, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    except CycleError as exc:
+                        self._send_json(409, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    except (InvalidValueError, GraphError) as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    return
 
-                node = _get_graph_store().create_node(
-                    title,
-                    project=body.get("project") or "",
-                    parent_id=body.get("parent_id") or None,
-                    discovered_from=body.get("discovered_from") or None,
-                    depends_on=depends_on,
-                    root_task_id=body.get("root_task_id") or None,
-                    plan=body.get("plan") or "",
-                    status=body.get("status") or "pending",
-                    assignee=body.get("assignee") or None,
-                    actor=body.get("actor") or "user",
-                    reason=body.get("reason") or "created",
-                )
-                self._send_json(
-                    201,
-                    {"ok": True, "node": node},
-                    methods="GET, POST, PATCH, OPTIONS",
-                )
-            except NodeNotFoundError as exc:
-                self._send_json(
-                    404,
-                    {"ok": False, "error": str(exc)},
-                    methods="GET, POST, PATCH, OPTIONS",
-                )
-            except CycleError as exc:
-                self._send_json(
-                    409,
-                    {"ok": False, "error": str(exc)},
-                    methods="GET, POST, PATCH, OPTIONS",
-                )
-            except (InvalidValueError, GraphError) as exc:
-                self._send_json(
-                    400,
-                    {"ok": False, "error": str(exc)},
-                    methods="GET, POST, PATCH, OPTIONS",
-                )
+                if path == "/api/v1/sync":
+                    projects = body.get("projects")
+                    res = service.sync(project_tokens=projects if projects else None)
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/tasks":
+                    res = service.create_task(body)
+                    self._send_json(_status_for_result(res, default_ok=201), res)
+                    return
+
+                if path.startswith("/api/v1/tasks/"):
+                    parts = [unquote(p) for p in path[len("/api/v1/tasks/") :].split("/") if p]
+                    if len(parts) == 2:
+                        task_id, action = parts
+                        source_token = body.get("source_token")
+                        if action == "done":
+                            res = service.mark_done(task_id, source_token=source_token)
+                        elif action == "undone":
+                            res = service.mark_undone(task_id, source_token=source_token)
+                        elif action == "pause":
+                            res = service.pause_task(task_id, source_token=source_token)
+                        elif action == "resume":
+                            res = service.resume_task(task_id, source_token=source_token)
+                        else:
+                            self._send_json(404, {"ok": False, "error": "not found"})
+                            return
+                        self._send_json(_status_for_result(res), res)
+                        return
+
+                if path == "/api/v1/blocks/pause":
+                    target = (body.get("target") or "").strip()
+                    if not target:
+                        self._send_json(400, {"ok": False, "error": "validation_error", "message": "target is required"})
+                        return
+                    res = service.pause_block(target)
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/blocks/resume":
+                    target = (body.get("target") or "").strip()
+                    if not target:
+                        self._send_json(400, {"ok": False, "error": "validation_error", "message": "target is required"})
+                        return
+                    res = service.resume_block(target)
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/deadlines/apply":
+                    scope = body.get("scope", "all")
+                    target = body.get("target")
+                    res = service.apply_deadlines(
+                        task_id=target if scope == "task" else None,
+                        project_token=target if scope == "project" else None,
+                        all_projects=(scope == "all"),
+                    )
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/calendar/sync":
+                    res = service.sync_calendar(
+                        time_override=body.get("time") or None,
+                        force=bool(body.get("force", False)),
+                        split=bool(body.get("split", True)),
+                    )
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/config/reload":
+                    res = service.reload_config()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/auth/google/start":
+                    res = service.start_google_auth()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/auth/google/complete":
+                    state = str(body.get("state") or "").strip()
+                    callback_url = str(body.get("callback_url") or "").strip()
+                    res = service.complete_google_auth(state=state, callback_url=callback_url)
+                    self._send_json(_status_for_result(res), res)
+                    return
+
+                self._send_json(404, {"ok": False, "error": "not found"})
+            except Exception as e:
+                logger.exception("POST %s failed", path)
+                self._send_json(500, {"ok": False, "error": "internal_error", "message": str(e)})
 
         def do_PATCH(self) -> None:
             path = urlsplit(self.path).path
-            prefix = "/api/graph/nodes/"
-            if not path.startswith(prefix):
-                self._send_json(404, {"ok": False, "error": "not found"})
-                return
-
-            node_id = unquote(path[len(prefix) :]).strip("/")
-            if not node_id or "/" in node_id:
-                self._send_json(404, {"ok": False, "error": "not found"})
+            body, err = self._read_json_body()
+            if err is not None or body is None:
+                self._send_json(400, {"ok": False, "error": "validation_error", "message": err or "Bad request"})
                 return
 
             try:
-                body = self._read_json_body()
-                node = _get_graph_store().update_node(
-                    node_id,
-                    title=body["title"] if "title" in body else _UNSET,
-                    plan=body["plan"] if "plan" in body else _UNSET,
-                    status=body["status"] if "status" in body else _UNSET,
-                    parent_id=body["parent_id"] if "parent_id" in body else _UNSET,
-                    assignee=body["assignee"] if "assignee" in body else _UNSET,
-                    project=body["project"] if "project" in body else _UNSET,
-                    root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
-                    reason=body.get("reason") or "",
-                    actor=body.get("actor") or "user",
-                )
-                self._send_json(
-                    200,
-                    {"ok": True, "node": node},
-                    methods="GET, POST, PATCH, OPTIONS",
-                )
-            except NodeNotFoundError as exc:
-                self._send_json(
-                    404,
-                    {"ok": False, "error": str(exc)},
-                    methods="GET, POST, PATCH, OPTIONS",
-                )
-            except CycleError as exc:
-                self._send_json(
-                    409,
-                    {"ok": False, "error": str(exc)},
-                    methods="GET, POST, PATCH, OPTIONS",
-                )
-            except (InvalidValueError, GraphError) as exc:
-                self._send_json(
-                    400,
-                    {"ok": False, "error": str(exc)},
-                    methods="GET, POST, PATCH, OPTIONS",
-                )
+                if path.startswith("/api/graph/nodes/"):
+                    node_id = unquote(path[len("/api/graph/nodes/") :]).strip("/")
+                    if not node_id or "/" in node_id:
+                        self._send_json(404, {"ok": False, "error": "not found"})
+                        return
+                    try:
+                        node = _get_graph_store().update_node(
+                            node_id,
+                            title=body["title"] if "title" in body else _UNSET,
+                            plan=body["plan"] if "plan" in body else _UNSET,
+                            status=body["status"] if "status" in body else _UNSET,
+                            parent_id=body["parent_id"] if "parent_id" in body else _UNSET,
+                            assignee=body["assignee"] if "assignee" in body else _UNSET,
+                            project=body["project"] if "project" in body else _UNSET,
+                            root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
+                            reason=body.get("reason") or "",
+                            actor=body.get("actor") or "user",
+                        )
+                        self._send_json(200, {"ok": True, "node": node}, methods="GET, POST, PATCH, OPTIONS")
+                    except NodeNotFoundError as exc:
+                        self._send_json(404, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    except CycleError as exc:
+                        self._send_json(409, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    except (InvalidValueError, GraphError) as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    return
+
+                if path.startswith("/api/v1/tasks/"):
+                    parts = [unquote(p) for p in path[len("/api/v1/tasks/") :].split("/") if p]
+                    if len(parts) == 1:
+                        res = service.update_task(parts[0], body)
+                        self._send_json(_status_for_result(res), res)
+                        return
+                self._send_json(404, {"ok": False, "error": "not found"})
+            except Exception as e:
+                logger.exception("PATCH %s failed", path)
+                self._send_json(500, {"ok": False, "error": "internal_error", "message": str(e)})
+
+        def do_DELETE(self) -> None:
+            parsed = urlsplit(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+            try:
+                if path.startswith("/api/graph/nodes/"):
+                    node_id = unquote(path[len("/api/graph/nodes/") :]).strip("/")
+                    if not node_id or "/" in node_id:
+                        self._send_json(404, {"ok": False, "error": "not found"})
+                        return
+                    try:
+                        node = _get_graph_store().update_node(
+                            node_id,
+                            title=body["title"] if "title" in body else _UNSET,
+                            plan=body["plan"] if "plan" in body else _UNSET,
+                            status=body["status"] if "status" in body else _UNSET,
+                            parent_id=body["parent_id"] if "parent_id" in body else _UNSET,
+                            assignee=body["assignee"] if "assignee" in body else _UNSET,
+                            project=body["project"] if "project" in body else _UNSET,
+                            root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
+                            reason=body.get("reason") or "",
+                            actor=body.get("actor") or "user",
+                        )
+                        self._send_json(200, {"ok": True, "node": node}, methods="GET, POST, PATCH, OPTIONS")
+                    except NodeNotFoundError as exc:
+                        self._send_json(404, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    except CycleError as exc:
+                        self._send_json(409, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    except (InvalidValueError, GraphError) as exc:
+                        self._send_json(400, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    return
+
+                if path.startswith("/api/v1/tasks/"):
+                    parts = [unquote(p) for p in path[len("/api/v1/tasks/") :].split("/") if p]
+                    if len(parts) == 1:
+                        source_token = (qs.get("source") or [None])[0]
+                        res = service.delete_task(parts[0], source_token=source_token)
+                        self._send_json(_status_for_result(res), res)
+                        return
+                self._send_json(404, {"ok": False, "error": "not found"})
+            except Exception as e:
+                logger.exception("DELETE %s failed", path)
+                self._send_json(500, {"ok": False, "error": "internal_error", "message": str(e)})
 
         def log_message(self, format: str, *args) -> None:
             logger.info("%s - %s", self.address_string(), format % args)
@@ -313,9 +619,45 @@ def make_handler(
     return ChronixAPIHandler
 
 
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8766,
+    *,
+    demo: bool = False,
+    open_browser: bool = False,
+    static_dir: Optional[Path] = None,
+) -> None:
+    """Start the Chronix Web UI & API server."""
+    if demo:
+        from chronix.api.demo import setup_demo_workspace
+
+        setup_demo_workspace()
+        logger.info("Loaded isolated Chronix demo workspace")
+
+    provider = ActiveTaskProvider()
+    web_service = WebAppService(demo_mode=demo)
+    server = ThreadingHTTPServer(
+        (host, port),
+        make_handler(provider, web_service=web_service, static_dir=static_dir),
+    )
+    server.daemon_threads = True
+    url = f"http://{host}:{port}"
+    logger.info("Chronix Web UI & API listening on %s", url)
+
+    if open_browser:
+        threading.Timer(0.6, lambda: webbrowser.open(url)).start()
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        logger.info("Stopping Chronix API")
+    finally:
+        server.server_close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Serve Chronix's desktop widget and subtask graph HTTP API."
+        description="Serve the Chronix Web UI and local HTTP API."
     )
     parser.add_argument(
         "--host", default=os.environ.get("CHRONIX_API_HOST", "127.0.0.1")
@@ -323,23 +665,29 @@ def main() -> None:
     parser.add_argument(
         "--port", type=int, default=int(os.environ.get("CHRONIX_API_PORT", "8766"))
     )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Run with a self-contained local demo workspace instead of ~/.config/chronix/config.toml.",
+    )
+    parser.add_argument(
+        "--open",
+        dest="open_browser",
+        action="store_true",
+        help="Open the Chronix Web UI in your default browser.",
+    )
     args = parser.parse_args()
 
     logging.basicConfig(
         level=os.environ.get("CHRONIX_API_LOG_LEVEL", "INFO").upper(),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    server = ThreadingHTTPServer(
-        (args.host, args.port), make_handler(ActiveTaskProvider())
+    run_server(
+        host=args.host,
+        port=args.port,
+        demo=args.demo,
+        open_browser=args.open_browser,
     )
-    server.daemon_threads = True
-    logger.info("Chronix API listening on %s:%s", args.host, args.port)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        logger.info("Stopping Chronix API")
-    finally:
-        server.server_close()
 
 
 if __name__ == "__main__":

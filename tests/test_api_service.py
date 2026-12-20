@@ -249,8 +249,6 @@ def test_widget_task_intervals_from_schedules_returns_only_future_tasks():
         "end": future.end,
         "track": "primary",
     }]
-
-
 def test_widget_data_includes_upcoming_scheduled_tasks_from_both_tracks(monkeypatch):
     now = datetime(2026, 11, 16, 10, 0, tzinfo=timezone.utc)
     project = SimpleNamespace(project_context=SimpleNamespace(project_id="project"))
