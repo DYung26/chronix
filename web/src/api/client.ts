@@ -327,4 +327,64 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+
+  getAgentCapabilities: () =>
+    request<{
+      ok: boolean;
+      available: boolean;
+      agents: Array<{
+        agent_id: string;
+        name?: string;
+        description?: string;
+        default_interface_id?: string;
+        supported_interface_ids?: string[];
+        enabled?: boolean;
+      }>;
+      interfaces: Array<{
+        interface_id: string;
+        name?: string;
+        available?: boolean;
+      }>;
+      message?: string;
+    }>("/api/v1/agents/capabilities"),
+
+  listAgentRuns: (taskId?: string, limit = 10) => {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (taskId) params.set("task_id", taskId);
+    return request<{
+      ok: boolean;
+      available: boolean;
+      runs: Array<{
+        run_id?: string;
+        id?: string;
+        agent_id?: string;
+        interface_id?: string;
+        status?: string;
+        objective?: string;
+        created_at?: string;
+        summary?: string;
+      }>;
+    }>(`/api/v1/agents/runs?${params.toString()}`);
+  },
+
+  delegateOrComposeTask: (payload: {
+    task_id: string;
+    agent_id: string;
+    interface_id?: string;
+    mode: "delegate" | "ask" | "edit";
+    prompt?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      run?: {
+        run_id?: string;
+        id?: string;
+        status?: string;
+        agent_id?: string;
+        interface_id?: string;
+      };
+    }>(payload.mode === "delegate" ? "/api/v1/agents/delegate" : "/api/v1/agents/compose", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 };

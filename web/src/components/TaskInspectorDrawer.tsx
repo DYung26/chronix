@@ -21,6 +21,7 @@ import {
   formatTimeHM,
   toLocalInputValue,
 } from "../lib/format";
+import { TaskAgentComposer } from "./TaskAgentComposer";
 
 interface TaskInspectorDrawerProps {
   taskId: string | null;
@@ -563,6 +564,9 @@ export function TaskInspectorDrawer({
                     </div>
                   </div>
                 </div>
+
+                {/* Maestro Agent Delegation & Inline Task Composer */}
+                <TaskAgentComposer taskId={task.id} onToast={onToast} />
 
                 {/* Dependency Links */}
                 {(task.upstream.length > 0 || task.downstream.length > 0) && (
