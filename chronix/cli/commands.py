@@ -26,6 +26,11 @@ from chronix.cli.formatting import (
     print_document_overview,
     print_task_table,
     print_page_footer,
+    print_projects_table,
+    print_blocks_table,
+    print_help_catalog,
+    print_status_dashboard,
+    print_web_banner,
     print_error,
     print_warning,
     print_success,
@@ -525,10 +530,13 @@ def today_command(args: list[str]) -> int:
                 (st.end - st.start for st in primary_schedule.scheduled_tasks + secondary_schedule.scheduled_tasks),
                 timedelta()
             )
+            blocked_dur = sum((b.end - b.start for b in primary_schedule.blocked_time), timedelta())
+            avail_dur = max(timedelta(), (work_end - work_start) - blocked_dur)
             print_timeline_footer(
                 total_duration=total_duration,
                 num_scheduled=len(primary_schedule.scheduled_tasks) + len(secondary_schedule.scheduled_tasks),
-                num_conflicts=len(all_conflicts)
+                num_conflicts=len(all_conflicts),
+                available_duration=avail_dur,
             )
             return 0
 
@@ -548,11 +556,14 @@ def today_command(args: list[str]) -> int:
             (st.end - st.start for st in day_schedule.scheduled_tasks),
             timedelta()
         )
+        blocked_dur = sum((b.end - b.start for b in day_schedule.blocked_time), timedelta())
+        avail_dur = max(timedelta(), (work_end - work_start) - blocked_dur)
         
         print_timeline_footer(
             total_duration=total_duration,
             num_scheduled=len(day_schedule.scheduled_tasks),
-            num_conflicts=len(day_schedule.conflicts)
+            num_conflicts=len(day_schedule.conflicts),
+            available_duration=avail_dur,
         )
         
         return 0
@@ -1165,32 +1176,37 @@ def projects_command(args: list[str]) -> int:
             console.print(f"Edit [cyan]{ChronixConfig.get_default_path()}[/cyan] and add projects.")
             return 0
 
-        console.print()
-        console.print("[bold]Configured projects:[/bold]")
-        console.print()
-
-        # Show explicitly ranked projects first (lowest rank number first,
-        # i.e. highest priority), then unranked ones in their configured order.
         ranked = sorted(
             config.projects,
             key=lambda p: p.priority if p.priority is not None else float("inf")
         )
 
         synced_project_ids = {p.project_context.project_id for p in _context.projects}
+        aggregator = TaskAggregator()
+        aggregated = aggregator.aggregate(_context.projects) if _context.projects else []
+        by_project = aggregator.get_tasks_by_project(aggregated)
 
+        rows = []
         for project in ranked:
-            priority_str = f"[yellow]P{project.priority}[/yellow] " if project.priority is not None else ""
-            synced_str = "" if project.name in synced_project_ids else " [dim](not synced yet)[/dim]"
-            console.print(f"  {priority_str}[cyan]{project.label()}[/cyan]{synced_str}")
+            tasks = by_project.get(project.name, [])
+            open_cnt = sum(1 for t in tasks if not t.completed)
+            sources_info = []
             for source in project.sources:
-                source_id = source.document_id if source.type == "google_docs" else source.file_path
-                type_str = "local" if source.type == "local_files" else "google_docs"
-                console.print(f"      [dim]({type_str})[/dim] {source_id}")
+                raw_id = source.document_id if source.type == "google_docs" else source.file_path
+                short_id = Path(raw_id).name if source.type == "local_files" else (raw_id[:18] + "…" if len(raw_id) > 20 else raw_id)
+                sources_info.append({"type": source.type, "short_id": short_id})
+            rows.append(
+                {
+                    "name": project.label(),
+                    "priority": project.priority,
+                    "synced": project.name in synced_project_ids,
+                    "open": open_cnt,
+                    "total": len(tasks),
+                    "sources": sources_info,
+                }
+            )
 
-        console.print()
-        console.print(f"Use [cyan]sync <name> [name ...][/cyan] to sync specific projects")
-        console.print("[dim]Priority (lower = higher) is set per project via `priority` in config.toml.[/dim]")
-        console.print()
+        print_projects_table(rows)
         return 0
 
     except Exception as e:
@@ -1428,18 +1444,22 @@ def blocks_command(args: list[str]) -> int:
             print_info("No recurring blocks configured (sleep windows, breaks, or meetings).")
             return 0
 
-        console.print()
-        console.print("[bold]Recurring time blocks:[/bold]")
-        console.print()
+        rows = []
         for block in all_block_configs:
             name = block.label or block.kind.capitalize()
             paused = _block_config_key(block) in _context.disabled_blocks
-            status = "[yellow]paused[/yellow]" if paused else "[green]active[/green]"
-            time_range = f"{block.start_time.strftime('%H:%M')}-{block.end_time.strftime('%H:%M')}"
-            console.print(f"  [cyan]{name}[/cyan] [dim]({block.kind}, {time_range})[/dim] — {status}")
-        console.print()
-        console.print("[dim]Pausing only affects this session; config.toml is untouched.[/dim]")
-        console.print()
+            time_range = f"{block.start_time.strftime('%H:%M')}–{block.end_time.strftime('%H:%M')}"
+            days_str = "Every day" if len(block.days) == 7 else ", ".join(d[:3] for d in block.days)
+            rows.append(
+                {
+                    "kind": block.kind,
+                    "name": name,
+                    "window": time_range,
+                    "days": days_str,
+                    "paused": paused,
+                }
+            )
+        print_blocks_table(rows)
         return 0
 
     usage = "Usage: blocks | blocks pause <label|kind> | blocks resume <label|kind>|all"
@@ -1475,70 +1495,8 @@ def blocks_command(args: list[str]) -> int:
 
 
 def help_command(args: list[str]) -> int:
-    """
-    Help command: Show available commands.
-    
-    Usage: help
-    """
-    console.print()
-    console.print("[bold]Available commands:[/bold]")
-    console.print()
-    
-    commands_table = [
-        ("add [<duration> <title>] [flags]", "Create a task; run with no args for the interactive form"),
-        ("blocks | blocks pause <label|kind> | blocks resume <label|kind>|all", "List or pause/resume recurring config time blocks for this session"),
-        ("calendar [HH:MM] [--force] [--split]", "Sync primary track to Google Calendar; --split also syncs secondary (colored distinctly)"),
-        ("config <cmd>", "Manage configuration (init, show, path, validate, reload)"),
-        ("conflicts", "Show tasks that disagree across sources, excluded from scheduling until resolved"),
-        ("deadline <task_id> <ISO|-> [--user] [--source <name>]", "Set external deadline; --user sets user deadline instead"),
-        ("deadlines <task_id>|--source <name>|--all [--dry-run]", "Backfill deadline_computed (exactly one scope required)"),
-        ("delete [<task_id>] [--source <name>]", "Delete a task; run with no args to be prompted and confirm"),
-        ("projects", "List all configured projects and their source(s)"),
-        ("project <name> [--page N] [--per-page N] [--status s]", "Show a project's task list, paginated"),
-        ("tabs <name>", "List the tabs in a project's Google Docs source (for add's --tab flag)"),
-        ("done [<task_id>] [--source <name>]", "Complete a task; run with no args to be prompted"),
-        ("pause [<task_id>] [--source <name>]", "Close the current work session; run with no args to be prompted"),
-        ("resume [<task_id>] [--source <name>]", "Open a new work session starting now; run with no args to be prompted"),
-        ("duration <task_id> <dur> [--source <name>]", "Change a task's estimated duration (e.g. 2h, 30m)"),
-        ("explain <task_id>", "Show details and scheduling info for a task"),
-        ("graph <add|update|show|history|ready> ...", "Manage progressive subtask DAGs and task evolution history"),
-        ("meta [<task_id>] [k=v ...] [--remove k] [--source <name>]", "Set or remove metadata; run with no args to be prompted"),
-        ("mode <task_id> <mode> [--source <name>]", "Set execution mode (atomic|flex|contiguous_preferred)"),
-        ("notify <status|send> ...", "Check Notify WhatsApp gateway status or send an alert"),
-        ("track <task_id> <auto|primary|secondary> [--source <name>]", "Set which timeline (primary/secondary) a task belongs to"),
-        ("rename <task_id> <title> [--source <name>]", "Rename a task"),
-        ("schedule [days] | <start>-<end> | from <day> [to <count>]", "Display multi-day schedule, a day range, or a forecast from a future day"),
-        ("sync", "Fetch and parse all configured projects"),
-        ("sync <name> [...]", "Sync one or more specific projects by name"),
-        ("today [HH:MM] [--split]", "Display today's scheduled tasks; --split shows primary/secondary tracks side by side"),
-        ("undone [<task_id>] [--source <name>]", "Mark a task as incomplete; run with no args to be prompted"),
-        ("update [<task_id>] [flags] [--source <name>]", "Update fields; run with no args (or id alone) for the interactive form"),
-        ("clear / cls", "Clear the terminal screen"),
-        ("help", "Show this help message"),
-        ("exit / quit", "Exit the interactive shell"),
-    ]
-    
-    for cmd, desc in commands_table:
-        console.print(f"  [cyan]{cmd:52}[/cyan] [dim]{desc}[/dim]")
-    
-    console.print()
-    console.print("[bold]Interactive forms:[/bold]")
-    console.print("  add/update/meta open a full-screen form when required arguments are")
-    console.print("  omitted; delete/done/undone/pause/resume prompt for a task ID on a")
-    console.print("  plain line. Tab/↓ and Shift+Tab/↑ move between form fields, Ctrl+S")
-    console.print("  submits, Esc cancels without making changes.")
-    console.print()
-    console.print("[bold]--source resolution:[/bold]")
-    console.print("  In this interactive shell, --source is optional for task commands once a")
-    console.print("  project has been synced; chronix resolves it from the task's ID automatically.")
-    console.print("  In one-shot mode (chronix <cmd> ...), done/pause/resume require --source")
-    console.print("  explicitly, since there's no prior sync to resolve it from.")
-    console.print()
-    console.print("[bold]Configuration:[/bold]")
-    console.print(f"  [dim]Config file:[/dim] ~/.config/chronix/config.toml")
-    console.print(f"  [dim]Run[/dim] [cyan]chronix config init[/cyan] [dim]to create a default configuration[/dim]")
-    console.print()
-    
+    """Help command: Show grouped command catalog. Usage: help"""
+    print_help_catalog()
     return 0
 
 
@@ -3698,3 +3656,258 @@ def notify_command(args: list[str]) -> int:
         print_error(f"Unknown notify subcommand: '{subcmd}'. Expected: status, send")
         return 1
     return handler(rest)
+
+
+def status_command(args: list[str]) -> int:
+    """Show the at-a-glance Chronix terminal cockpit. Usage: status"""
+    if args:
+        print_error("status command takes no arguments")
+        return 1
+    if not _context.projects:
+        print_warning("No projects loaded. Run 'sync' first.")
+        return 1
+
+    try:
+        from chronix.config import ChronixConfig
+
+        config = _context.config or ChronixConfig.load_or_default()
+        tz = ZoneInfo(config.scheduling.timezone)
+        now = datetime.now(tz)
+
+        primary, secondary, work_start, work_end, _ = _generate_today_schedules()
+        aggregator = TaskAggregator()
+        aggregated = aggregator.aggregate(_context.projects)
+        pool = aggregator.get_task_pool(aggregated)
+        incomplete = [t for t in pool if not t.completed]
+        completed = [t for t in pool if t.completed]
+        active_tasks = [t for t in incomplete if t.is_active]
+        overdue_count = sum(
+            1 for t in incomplete if t.effective_deadline is not None and t.effective_deadline < now
+        )
+
+        primary_sched = sum((st.end - st.start for st in primary.scheduled_tasks), timedelta())
+        blocked = sum((b.end - b.start for b in primary.blocked_time), timedelta())
+        available = max(timedelta(), (work_end - work_start) - blocked)
+
+        print_status_dashboard(
+            now=now,
+            tz_name=config.scheduling.timezone,
+            work_window=f"{work_start.strftime('%H:%M')}–{work_end.strftime('%H:%M')}",
+            active_tasks=active_tasks,
+            next_primary=primary.scheduled_tasks[0] if primary.scheduled_tasks else None,
+            next_secondary=secondary.scheduled_tasks[0] if secondary.scheduled_tasks else None,
+            primary_scheduled=primary_sched,
+            primary_available=available,
+            incomplete_count=len(incomplete),
+            completed_count=len(completed),
+            overdue_count=overdue_count,
+            conflict_count=len(aggregator.get_conflicts()),
+            paused_blocks_count=len(_context.disabled_blocks),
+            last_sync=_context.last_sync,
+        )
+        return 0
+    except Exception as e:
+        print_error(f"Failed to render status: {e}")
+        return 1
+
+
+def next_command(args: list[str]) -> int:
+    """Show the active work session and immediate next scheduled task(s). Usage: next"""
+    if args:
+        print_error("next command takes no arguments")
+        return 1
+    if not _context.projects:
+        print_warning("No projects loaded. Run 'sync' first.")
+        return 1
+
+    try:
+        from rich.markup import escape
+
+        primary, secondary, *_ = _generate_today_schedules()
+        aggregator = TaskAggregator()
+        pool = aggregator.get_task_pool(aggregator.aggregate(_context.projects))
+        active = [t for t in pool if not t.completed and t.is_active]
+
+        console.print()
+        if active:
+            t = active[0]
+            elapsed = t.compute_actual_duration()
+            if t.active_since:
+                elapsed += max(datetime.now(timezone.utc) - t.active_since, timedelta())
+            console.print(
+                f"  [live]● LIVE[/live]       [ink.bold]{escape(t.title)}[/ink.bold]  "
+                f"[primary]#{t.id}[/primary]  [muted]({format_duration(elapsed)} / {format_duration(t.estimated_duration)})[/muted]"
+            )
+        if primary.scheduled_tasks:
+            st = primary.scheduled_tasks[0]
+            console.print(
+                f"  [primary.bold]◆ PRIMARY[/primary.bold]    [primary]{st.start.strftime('%H:%M')}–{st.end.strftime('%H:%M')}[/primary]  "
+                f"[ink.bold]{escape(st.task.title)}[/ink.bold]  [muted]#{st.task.id} · {format_duration(st.end - st.start)}[/muted]"
+            )
+        else:
+            console.print("  [primary.bold]◆ PRIMARY[/primary.bold]    [muted]No remaining primary tasks today[/muted]")
+
+        if secondary.scheduled_tasks:
+            st = secondary.scheduled_tasks[0]
+            console.print(
+                f"  [secondary.bold]◇ SECONDARY[/secondary.bold]  [secondary]{st.start.strftime('%H:%M')}–{st.end.strftime('%H:%M')}[/secondary]  "
+                f"[ink]{escape(st.task.title)}[/ink]  [muted]#{st.task.id} · {format_duration(st.end - st.start)}[/muted]"
+            )
+        else:
+            console.print("  [secondary.bold]◇ SECONDARY[/secondary.bold]  [muted]No remaining secondary tasks today[/muted]")
+        console.print()
+        return 0
+    except Exception as e:
+        print_error(f"Failed to resolve next task: {e}")
+        return 1
+
+
+def tasks_command(args: list[str]) -> int:
+    """Unified searchable task browser across all synced projects.
+
+    Usage: tasks [--project NAME] [--status incomplete|complete|all]
+                 [--track primary|secondary] [--mode atomic|flex|contiguous_preferred]
+                 [--search QUERY] [--limit N]
+    """
+    from chronix.core.tracks import resolve_track
+
+    if not _context.projects:
+        print_warning("No projects loaded. Run 'sync' first.")
+        return 1
+
+    project_filter = None
+    status = "incomplete"
+    track_filter = None
+    mode_filter = None
+    search_query = None
+    limit = 30
+
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if flag in ("--project", "-p") and i + 1 < len(args):
+            project_filter = args[i + 1]
+            i += 2
+        elif flag in ("--status", "-s") and i + 1 < len(args):
+            status = args[i + 1]
+            if status not in ("incomplete", "complete", "all"):
+                print_error(f"Invalid status '{status}'. Valid: incomplete, complete, all")
+                return 1
+            i += 2
+        elif flag == "--track" and i + 1 < len(args):
+            track_filter = args[i + 1]
+            if track_filter not in ("primary", "secondary"):
+                print_error(f"Invalid track '{track_filter}'. Valid: primary, secondary")
+                return 1
+            i += 2
+        elif flag == "--mode" and i + 1 < len(args):
+            mode_filter = args[i + 1]
+            if mode_filter not in ("atomic", "flex", "contiguous_preferred"):
+                print_error(f"Invalid mode '{mode_filter}'. Valid: atomic, flex, contiguous_preferred")
+                return 1
+            i += 2
+        elif flag in ("--search", "-q") and i + 1 < len(args):
+            search_query = args[i + 1]
+            i += 2
+        elif flag == "--limit" and i + 1 < len(args):
+            try:
+                limit = int(args[i + 1])
+                if limit < 1:
+                    raise ValueError
+            except ValueError:
+                print_error("--limit must be a positive integer")
+                return 1
+            i += 2
+        else:
+            print_error(f"Unknown argument: {flag}")
+            return 1
+
+    aggregator = TaskAggregator()
+    pool = aggregator.get_task_pool(aggregator.aggregate(_context.projects))
+    incomplete = [t for t in pool if not t.completed]
+    queue_map = {t.id: idx + 1 for idx, t in enumerate(incomplete) if t.id}
+
+    filtered = list(pool)
+    if status == "incomplete":
+        filtered = [t for t in filtered if not t.completed]
+    elif status == "complete":
+        filtered = [t for t in filtered if t.completed]
+    if project_filter:
+        filtered = [t for t in filtered if (t.project or "").lower() == project_filter.lower()]
+    if track_filter:
+        filtered = [t for t in filtered if resolve_track(t) == track_filter]
+    if mode_filter:
+        filtered = [t for t in filtered if t.execution_mode == mode_filter]
+    if search_query:
+        needle = search_query.lower()
+        filtered = [
+            t
+            for t in filtered
+            if needle in (t.title or "").lower()
+            or needle in (t.id or "").lower()
+            or needle in (t.description or "").lower()
+            or needle in (t.project or "").lower()
+        ]
+
+    console.print()
+    total = len(filtered)
+    shown = filtered[:limit]
+    if not shown:
+        print_info("No tasks match your filters.")
+        console.print()
+        return 0
+
+    print_task_table(shown, show_project=True, queue_map=queue_map)
+    if total > limit:
+        console.print(f"[muted]Showing {limit} of {total} matching tasks · use --limit {total} to view all.[/muted]")
+    else:
+        console.print(f"[muted]{total} matching task(s).[/muted]")
+    console.print()
+    return 0
+
+
+def web_command(args: list[str]) -> int:
+    """Launch the Chronix Web UI & local HTTP API server.
+
+    Usage: web [--host 127.0.0.1] [--port 8766] [--open] [--demo]
+    """
+    import os
+    from chronix.api.server import run_server
+
+    host = os.environ.get("CHRONIX_API_HOST", "127.0.0.1")
+    port = int(os.environ.get("CHRONIX_API_PORT", "8766"))
+    open_browser = False
+    demo = False
+
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--host" and i + 1 < len(args):
+            host = args[i + 1]
+            i += 2
+        elif arg == "--port" and i + 1 < len(args):
+            try:
+                port = int(args[i + 1])
+            except ValueError:
+                print_error(f"Invalid port: '{args[i + 1]}'")
+                return 1
+            i += 2
+        elif arg == "--open":
+            open_browser = True
+            i += 1
+        elif arg == "--demo":
+            demo = True
+            i += 1
+        else:
+            print_error(f"Unknown argument: {arg}")
+            console.print("[muted]Usage: web [--host 127.0.0.1] [--port 8766] [--open] [--demo][/muted]")
+            return 1
+
+    url = f"http://{host}:{port}"
+    print_web_banner(url, demo=demo)
+    try:
+        run_server(host=host, port=port, demo=demo, open_browser=open_browser)
+        return 0
+    except OSError as e:
+        print_error(f"Unable to bind {host}:{port} — {e}")
+        return 1

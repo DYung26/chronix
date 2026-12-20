@@ -1,43 +1,131 @@
-"""Visual formatting utilities for the Chronix CLI."""
+"""Horological-precision visual formatting utilities for the Chronix CLI."""
 
-from datetime import datetime, timedelta
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
-from rich.console import Console, Group
-from rich.table import Table
-from rich.panel import Panel
-from rich.text import Text
 from rich import box
+from rich.console import Console, Group
+from rich.markup import escape
+from rich.panel import Panel
+from rich.rule import Rule
+from rich.table import Table
+from rich.text import Text
+from rich.theme import Theme
 
-from chronix.core.models import Task, ScheduledTask, TimeBlock
+from chronix.core.models import DaySchedule, ScheduledTask, Task, TimeBlock
+from chronix.core.tracks import resolve_track
+
+# Unified horological palette (matches the Chronix Web UI)
+CHRONIX_THEME = Theme(
+    {
+        "brand": "bold #e89b3c",
+        "primary": "#e89b3c",
+        "primary.bold": "bold #e89b3c",
+        "secondary": "#38b2ac",
+        "secondary.bold": "bold #38b2ac",
+        "live": "bold #34d399",
+        "ok": "#34d399",
+        "warn": "#f59e0b",
+        "warn.bold": "bold #f59e0b",
+        "danger": "#f05252",
+        "danger.bold": "bold #f05252",
+        "muted": "#717786",
+        "subtle": "#4c515d",
+        "ink": "#f3f2ee",
+        "ink.bold": "bold #f3f2ee",
+    }
+)
 
 # Global console instance
-console = Console()
+console = Console(theme=CHRONIX_THEME)
 
 # Below this terminal width, a two-column primary/secondary split is too
-# cramped to be readable (each column would be under ~45 columns, which
-# wraps task titles and deadline lines badly), so callers fall back to a
-# stacked, single-column rendering of each track in turn.
+# cramped to be readable, so callers fall back to a stacked layout.
 MIN_SPLIT_WIDTH = 100
 
 
 def format_duration(duration: timedelta) -> str:
-    """Format a timedelta as a human-readable string."""
+    """Format a timedelta as a compact human-readable string."""
     total_seconds = int(duration.total_seconds())
-    
     if total_seconds < 0:
         return "overdue"
-    
+
     hours = total_seconds // 3600
     minutes = (total_seconds % 3600) // 60
-    
+
     parts = []
     if hours > 0:
         parts.append(f"{hours}h")
     if minutes > 0 or hours == 0:
         parts.append(f"{minutes}m")
-    
+
     return " ".join(parts)
+
+
+def _progress_bar(pct: float, width: int = 16, fill_style: str = "primary") -> Text:
+    clamped = max(0.0, min(100.0, pct))
+    filled = int(round((clamped / 100.0) * width))
+    empty = width - filled
+    bar = Text()
+    bar.append("━" * filled, style=fill_style)
+    bar.append("─" * empty, style="subtle")
+    return bar
+
+
+def print_welcome_banner(version: str = "0.1.0") -> None:
+    """Print the understated horological shell masthead."""
+    header = Text()
+    header.append("◐ ", style="primary.bold")
+    header.append("chronix", style="ink.bold")
+    header.append(f"  v{version}", style="muted")
+    header.append("  ·  ", style="subtle")
+    header.append("Time-Aware Scheduling Shell", style="muted")
+
+    hints = Text()
+    hints.append("  Tab ", style="primary")
+    hints.append("complete  ", style="muted")
+    hints.append("status ", style="secondary")
+    hints.append("cockpit  ", style="muted")
+    hints.append("today --split ", style="secondary")
+    hints.append("dual tracks  ", style="muted")
+    hints.append("web ", style="secondary")
+    hints.append("browser UI  ", style="muted")
+    hints.append("help ", style="secondary")
+    hints.append("catalog", style="muted")
+
+    console.print()
+    console.print(header)
+    console.print(hints)
+    console.print(Rule(style="subtle"))
+
+
+def print_web_banner(url: str, *, demo: bool = False) -> None:
+    """Print a clean launch card when starting the Chronix Web UI."""
+    body = Text()
+    body.append("Web UI & API  ", style="muted")
+    body.append(url, style="bold #e89b3c underline")
+    if demo:
+        body.append("   [DEMO WORKSPACE]", style="secondary.bold")
+    body.append("\n")
+    body.append("Controls      ", style="muted")
+    body.append("Ctrl+C to stop server  ·  ", style="muted")
+    body.append("⌘K", style="ink.bold")
+    body.append(" command palette in browser", style="muted")
+
+    console.print()
+    console.print(
+        Panel(
+            body,
+            title="[primary.bold]◐ chronix web[/primary.bold]",
+            title_align="left",
+            border_style="#4c515d",
+            box=box.ROUNDED,
+            padding=(0, 2),
+        )
+    )
+    console.print()
 
 
 def print_sync_summary(
@@ -45,85 +133,75 @@ def print_sync_summary(
     total_tasks: int,
     incomplete_tasks: int,
     completed_tasks: int,
-    sync_results: list = None
-):
-    """Print the sync summary with clean formatting, including per-document outcomes if provided."""
+    sync_results: list = None,
+) -> None:
+    """Print a sleek sync telemetry summary, including per-source outcomes if provided."""
     console.print()
-    
+
     if sync_results:
         success_count = sum(1 for r in sync_results if r.outcome.value == "success")
         not_found_count = sum(1 for r in sync_results if r.outcome.value == "not_found")
         failed_count = sum(1 for r in sync_results if r.outcome.value == "failed_after_retries")
-        
-        if failed_count > 0 or not_found_count > 0:
-            console.print("⚠  [bold yellow]Sync completed with issues[/bold yellow]")
+        has_issues = failed_count > 0 or not_found_count > 0
+
+        lead = Text()
+        if has_issues:
+            lead.append("▲ ", style="warn.bold")
+            lead.append("Sync completed with issues", style="warn.bold")
         else:
-            console.print("✓ [bold green]Sync complete![/bold green]")
-        console.print()
-        
-        table = Table(show_header=False, box=None, padding=(0, 2))
-        table.add_column("Label", style="dim")
-        table.add_column("Value", style="bold cyan")
-        
-        table.add_row("Projects", f"{success_count} synced")
-        if not_found_count > 0:
-            table.add_row("", f"{not_found_count} not found")
-        if failed_count > 0:
-            table.add_row("", f"{failed_count} failed after retries")
-        
+            lead.append("✓ ", style="live")
+            lead.append("Synced", style="ink.bold")
+
+        lead.append(f"  ·  {success_count} project(s)", style="muted")
         if num_projects > 0:
-            table.add_row("Total tasks", str(total_tasks))
-            table.add_row("Incomplete", str(incomplete_tasks))
-            table.add_row("Completed", str(completed_tasks))
-        
-        console.print(table)
-        
-        if failed_count > 0 or not_found_count > 0:
+            lead.append("  ·  ", style="subtle")
+            lead.append(f"{incomplete_tasks} open", style="primary.bold")
+            lead.append(f" / {completed_tasks} done", style="muted")
+            lead.append(f" ({total_tasks} total)", style="subtle")
+        if not_found_count:
+            lead.append(f"  ·  {not_found_count} not found", style="warn")
+        if failed_count:
+            lead.append(f"  ·  {failed_count} failed", style="danger")
+
+        console.print(lead)
+
+        if has_issues:
             console.print()
-            console.print("[dim]Document outcomes:[/dim]")
             for result in sync_results:
-                if result.outcome.value == "success":
-                    status_icon = "[green]✓[/green]"
-                elif result.outcome.value == "not_found":
-                    status_icon = "[yellow]⊘[/yellow]"
-                else:
-                    status_icon = "[red]✗[/red]"
-                
-                outcome_text = result.outcome.value.replace("_", " ")
-                console.print(f"  {status_icon} {result.document_label()}: {outcome_text}")
-                if result.error and result.outcome.value != "not_found":
-                    console.print(f"      [dim]{result.error}[/dim]")
+                val = result.outcome.value
+                icon = "[ok]✓[/ok]" if val == "success" else "[warn]◌[/warn]" if val == "not_found" else "[danger]✕[/danger]"
+                console.print(f"  {icon} {escape(result.document_label())} [muted]· {val.replace('_', ' ')}[/muted]")
+                if result.error and val != "not_found":
+                    console.print(f"      [muted]{escape(str(result.error))}[/muted]")
     else:
-        console.print("✓ [bold green]Sync complete![/bold green]")
-        console.print()
-        
-        table = Table(show_header=False, box=None, padding=(0, 2))
-        table.add_column("Label", style="dim")
-        table.add_column("Value", style="bold cyan")
-        
-        table.add_row("Projects", str(num_projects))
-        table.add_row("Total tasks", str(total_tasks))
-        table.add_row("Incomplete", str(incomplete_tasks))
-        table.add_row("Completed", str(completed_tasks))
-        
-        console.print(table)
-    
+        lead = Text()
+        lead.append("✓ ", style="live")
+        lead.append("Synced", style="ink.bold")
+        lead.append(f"  ·  {num_projects} project(s)", style="muted")
+        lead.append("  ·  ", style="subtle")
+        lead.append(f"{incomplete_tasks} open", style="primary.bold")
+        lead.append(f" / {completed_tasks} done", style="muted")
+        lead.append(f" ({total_tasks} total)", style="subtle")
+        console.print(lead)
+
     console.print()
 
 
-def print_schedule_header(date, work_start: datetime, work_end: datetime, timezone_str: str):
-    """Print the schedule header."""
+def print_schedule_header(date_val, work_start: datetime, work_end: datetime, timezone_str: str) -> None:
+    """Print the chronograph schedule header."""
     console.print()
-    
-    title = Text()
-    title.append("📅 ", style="")
-    title.append(f"Schedule for {date}", style="bold")
-    
-    console.print(title)
-    
-    time_range = f"{work_start.strftime('%H:%M')} – {work_end.strftime('%H:%M')}"
-    console.print(f"   Work hours: [cyan]{time_range}[/cyan] [dim]({timezone_str})[/dim]")
-    console.print()
+    date_label = date_val.strftime("%A, %b %d, %Y") if hasattr(date_val, "strftime") else str(date_val)
+    time_range = f"{work_start.strftime('%H:%M')}–{work_end.strftime('%H:%M')}"
+
+    header = Text()
+    header.append("◐ ", style="primary.bold")
+    header.append(date_label, style="ink.bold")
+    header.append("   ", style="")
+    header.append(time_range, style="primary")
+    header.append(f"  {timezone_str}", style="muted")
+
+    console.print(header)
+    console.print(Rule(style="subtle"))
 
 
 def print_timeline_segment(
@@ -131,283 +209,250 @@ def print_timeline_segment(
     start: datetime,
     end: datetime,
     segment_type: str,
-    data: Optional[any] = None,
+    data: Optional[object] = None,
     display_tz=None,
     target_console: Optional[Console] = None,
-):
-    """Print a single timeline segment.
-
-    `target_console` lets callers redirect output to an offscreen Console
-    (e.g. when building the split primary/secondary view) instead of the
-    shared module-level `console`. Defaults to `console` when not given.
-    """
+    track_accent: str = "primary",
+) -> None:
+    """Print a single horological timeline segment."""
     out = target_console if target_console is not None else console
-    # Convert to display timezone if provided
     if display_tz and start.tzinfo:
         start = start.astimezone(display_tz)
     if display_tz and end.tzinfo:
         end = end.astimezone(display_tz)
-    
-    time_range = f"{start.strftime('%H:%M')} – {end.strftime('%H:%M')}"
-    
-    if segment_type == 'task':
-        _print_task_segment(index, time_range, data, display_tz=display_tz, target_console=out)
-    elif segment_type == 'blocked':
-        _print_blocked_segment(index, time_range, data, target_console=out)
-    elif segment_type == 'paused':
-        _print_paused_segment(index, time_range, data, target_console=out)
-    elif segment_type == 'empty':
-        _print_empty_segment(index, time_range, target_console=out)
+
+    time_range = f"{start.strftime('%H:%M')}–{end.strftime('%H:%M')}"
+    dur_str = format_duration(end - start)
+
+    if segment_type == "task":
+        _print_task_segment(
+            index,
+            time_range,
+            dur_str,
+            data,
+            display_tz=display_tz,
+            target_console=out,
+            track_accent=track_accent,
+        )
+    elif segment_type == "blocked":
+        _print_blocked_segment(index, time_range, dur_str, data, target_console=out)
+    elif segment_type == "paused":
+        _print_paused_segment(index, time_range, dur_str, data, target_console=out)
+    elif segment_type == "empty":
+        _print_empty_segment(index, time_range, dur_str, target_console=out)
 
 
-def _print_task_segment(index: int, time_range: str, scheduled_task, display_tz=None, target_console: Optional[Console] = None):
-    """Print a scheduled task segment."""
+def _print_task_segment(
+    index: int,
+    time_range: str,
+    dur_str: str,
+    scheduled_task: ScheduledTask,
+    display_tz=None,
+    target_console: Optional[Console] = None,
+    track_accent: str = "primary",
+) -> None:
     out = target_console if target_console is not None else console
     task = scheduled_task.task
-    
-    # Build violation indicators
-    violations = []
-    if scheduled_task.violates_deadline_user:
-        violations.append("⚠️")
-    if scheduled_task.violates_deadline_external:
-        violations.append("🔴")
-    violation_str = " ".join(violations)
-    
-    # Main task line with segment indicator if applicable
-    task_line = Text()
-    task_line.append(f"{index:2}. ", style="dim")
-    task_line.append(f"{time_range}  ", style="bold cyan")
-    task_line.append("📋 ", style="")
-    task_line.append(task.title, style="bold white")
-    
-    # Add segment indicator if task is split, and/or a partial-completion note
+
+    has_hard = scheduled_task.violates_deadline_external
+    has_soft = scheduled_task.violates_deadline_user
+
+    glyph = "●" if task.is_active else "◆" if track_accent == "primary" else "◇"
+    glyph_style = (
+        "live"
+        if task.is_active
+        else "danger.bold"
+        if has_hard
+        else "warn.bold"
+        if has_soft
+        else f"{track_accent}.bold"
+    )
+
+    line = Text()
+    line.append(f"{index:2} ", style="subtle")
+    line.append(f"{time_range} ", style=f"{track_accent}")
+    line.append(f"{glyph} ", style=glyph_style)
+    line.append(task.title, style="ink.bold")
+
+    if task.is_active:
+        line.append("  LIVE", style="live")
+    elif task.is_paused:
+        line.append("  PAUSED", style="warn")
+
     if scheduled_task.is_segment:
-        segment_label = f" (part {scheduled_task.segment_index}/{scheduled_task.total_segments})"
-        task_line.append(segment_label, style="dim italic")
+        line.append(f"  part {scheduled_task.segment_index}/{scheduled_task.total_segments}", style="muted italic")
     if scheduled_task.is_partial:
-        task_line.append(" (continues later)", style="dim italic")
-    
-    if violation_str:
-        task_line.append(f" {violation_str}", style="")
-    
-    out.print(task_line)
-    
-    # Source line (document title + tab name)
-    source_parts = []
+        line.append("  (continues)", style="muted italic")
+
+    if has_hard:
+        line.append("  ✕ deadline", style="danger.bold")
+    elif has_soft:
+        line.append("  ▲ target", style="warn.bold")
+
+    out.print(line)
+
+    # Compact metadata subline aligned under the task rail
+    meta = Text()
+    meta.append("   ", style="")
+    meta.append(f"{dur_str:>11} ", style="muted")
+    meta.append("│ ", style="subtle")
+
+    parts: list[tuple[str, str]] = []
+    if task.priority is not None:
+        parts.append((f"P{task.priority}", "primary"))
     if task.document_title:
-        source_parts.append(f"[{task.document_title}]")
-    if task.section:
-        source_parts.append(f"• {task.section}")
-    
-    if source_parts:
-        source_text = " ".join(source_parts)
-        # Use Text object to avoid Rich markup interpretation
-        source_line = Text("    " + source_text, style="dim")
-        out.print(source_line)
+        parts.append((task.document_title, "muted"))
     elif task.project:
-        # Fallback to project if no document/section info
-        project_text = f"    [{task.project}]"
-        project_line = Text(project_text, style="dim")
-        out.print(project_line)
-    
-    # Duration and ID line
-    duration_str = format_duration(task.estimated_duration)
-    out.print(f"    [dim]Duration:[/dim] {duration_str} [dim]|[/dim] [dim]ID:[/dim] [yellow]{task.id}[/yellow]")
-    
-    # Deadline line
-    deadline_to_show = None
-    deadline_type = None
-    
-    if task.deadline_external:
-        deadline_to_show = task.deadline_external
-        deadline_type = "External"
-    elif task.deadline_user:
-        deadline_to_show = task.deadline_user
-        deadline_type = "User"
-    
-    if deadline_to_show:
+        parts.append((task.project, "muted"))
+    if task.section:
+        parts.append((task.section, "subtle"))
+    if task.id:
+        parts.append((f"#{task.id}", "primary"))
+    parts.append((task.execution_mode.replace("contiguous_preferred", "contiguous"), "subtle"))
+
+    deadline_to_show = task.deadline_external or task.deadline_user
+    deadline_tag = "ext" if task.deadline_external else "target" if task.deadline_user else None
+    if deadline_to_show and deadline_tag:
         if display_tz and deadline_to_show.tzinfo:
             deadline_to_show = deadline_to_show.astimezone(display_tz)
-        deadline_str = deadline_to_show.strftime('%Y-%m-%d %H:%M')
-        style = "red" if violations else ""
-        if style:
-            out.print(f"    [dim]{deadline_type} deadline:[/dim] [{style}]{deadline_str}[/{style}]")
-        else:
-            out.print(f"    [dim]{deadline_type} deadline:[/dim] {deadline_str}")
-    
-    out.print()
+        dl_style = "danger" if has_hard else "warn" if has_soft else "muted"
+        parts.append((f"{deadline_tag} {deadline_to_show.strftime('%m-%d %H:%M')}", dl_style))
+
+    for i, (text, style) in enumerate(parts):
+        if i > 0:
+            meta.append(" · ", style="subtle")
+        meta.append(text, style=style)
+
+    out.print(meta)
 
 
-def _print_blocked_segment(index: int, time_range: str, block: TimeBlock, target_console: Optional[Console] = None):
-    """Print a blocked time segment."""
-    out = target_console if target_console is not None else console
-    label = block.label or block.kind
-    
-    # Choose emoji based on kind
-    emoji = "🚫"
-    style = "dim"
-    
-    if block.kind == "break":
-        emoji = "☕"
-        style = "yellow dim"
-    elif block.kind == "sleep":
-        emoji = "😴"
-        style = "blue dim"
-    elif block.kind == "meeting":
-        emoji = "📅"
-        style = "magenta dim"
-    
-    blocked_line = Text()
-    blocked_line.append(f"{index:2}. ", style="dim")
-    blocked_line.append(f"{time_range}  ", style="cyan dim")
-    blocked_line.append(f"{emoji} ", style="")
-    blocked_line.append(label, style=style)
-    
-    out.print(blocked_line)
-
-
-def _print_paused_segment(index: int, time_range: str, block: TimeBlock, target_console: Optional[Console] = None):
-    """Print a recurring block that's paused for this session.
-
-    Greyed out and struck through: it no longer occupies any time (tasks may
-    be scheduled straight through it), this is purely a visual reminder that
-    it would normally have been here.
-    """
+def _print_blocked_segment(
+    index: int,
+    time_range: str,
+    dur_str: str,
+    block: TimeBlock,
+    target_console: Optional[Console] = None,
+) -> None:
     out = target_console if target_console is not None else console
     label = block.label or block.kind
 
-    emoji = "🚫"
+    glyph, style = "▪", "muted"
     if block.kind == "break":
-        emoji = "☕"
+        glyph, style = "▪", "#d4a373"
     elif block.kind == "sleep":
-        emoji = "😴"
+        glyph, style = "◐", "#818cf8"
     elif block.kind == "meeting":
-        emoji = "📅"
+        glyph, style = "▣", "#c4849e"
 
-    paused_line = Text()
-    paused_line.append(f"{index:2}. ", style="dim")
-    paused_line.append(f"{time_range}  ", style="dim strike")
-    paused_line.append(f"{emoji} ", style="dim")
-    paused_line.append(f"{label} (paused)", style="dim italic strike")
+    line = Text()
+    line.append(f"{index:2} ", style="subtle")
+    line.append(f"{time_range} ", style="muted")
+    line.append(f"{glyph} ", style=style)
+    line.append(label, style=style)
+    line.append(f"  {dur_str}", style="subtle")
+    out.print(line)
 
-    out.print(paused_line)
 
-
-def _print_empty_segment(index: int, time_range: str, target_console: Optional[Console] = None):
-    """Print an empty time segment."""
+def _print_paused_segment(
+    index: int,
+    time_range: str,
+    dur_str: str,
+    block: TimeBlock,
+    target_console: Optional[Console] = None,
+) -> None:
     out = target_console if target_console is not None else console
-    empty_line = Text()
-    empty_line.append(f"{index:2}. ", style="dim")
-    empty_line.append(f"{time_range}  ", style="dim")
-    empty_line.append("(empty)", style="dim italic")
-    
-    out.print(empty_line)
+    label = block.label or block.kind
+
+    line = Text()
+    line.append(f"{index:2} ", style="subtle")
+    line.append(f"{time_range} ", style="subtle strike")
+    line.append("╳ ", style="subtle")
+    line.append(f"{label}", style="subtle strike italic")
+    line.append(f"  (paused · {dur_str})", style="subtle italic")
+    out.print(line)
+
+
+def _print_empty_segment(
+    index: int,
+    time_range: str,
+    dur_str: str,
+    target_console: Optional[Console] = None,
+) -> None:
+    out = target_console if target_console is not None else console
+    line = Text()
+    line.append(f"{index:2} ", style="subtle")
+    line.append(f"{time_range} ", style="subtle")
+    line.append("◌ ", style="subtle")
+    line.append(f"open window  {dur_str}", style="subtle italic")
+    out.print(line)
 
 
 def print_timeline_footer(
     total_duration: timedelta,
     num_scheduled: int,
-    num_conflicts: int
-):
-    """Print the schedule summary footer."""
-    console.print()
-    
+    num_conflicts: int,
+    available_duration: Optional[timedelta] = None,
+) -> None:
+    """Print the chronograph schedule footer with optional utilization gauge."""
+    console.print(Rule(style="subtle"))
     summary = Text()
-    summary.append("Total work time: ", style="dim")
-    summary.append(format_duration(total_duration), style="bold")
-    summary.append("  •  ", style="dim")
-    summary.append("Tasks scheduled: ", style="dim")
-    summary.append(str(num_scheduled), style="bold")
-    
+    summary.append("Scheduled ", style="muted")
+    summary.append(format_duration(total_duration), style="ink.bold")
+    summary.append("  ·  ", style="subtle")
+    summary.append(f"{num_scheduled} slot(s)", style="ink")
+
+    if available_duration and available_duration > timedelta():
+        pct = min(100.0, (total_duration.total_seconds() / available_duration.total_seconds()) * 100.0)
+        summary.append("  ·  ", style="subtle")
+        summary.append_text(_progress_bar(pct, width=14))
+        summary.append(f" {int(round(pct))}%", style="muted")
+
     if num_conflicts > 0:
-        summary.append("  •  ", style="dim")
-        summary.append("⚠️ Conflicts: ", style="yellow")
-        summary.append(str(num_conflicts), style="bold yellow")
-    
+        summary.append("  ·  ", style="subtle")
+        summary.append(f"▲ {num_conflicts} conflict(s)", style="danger.bold")
+
     console.print(summary)
     console.print()
 
 
 def _build_timeline_renderable(
-    day_schedule,
+    day_schedule: DaySchedule,
     work_start: datetime,
     work_end: datetime,
     start_index: int = 1,
     paused_blocks: Optional[list] = None,
-) -> tuple[Group, int]:
-    """Build the timeline as a Rich renderable (Group of Text objects) instead
-    of printing it directly, so it can be embedded inside a Panel/column for
-    the split primary/secondary view. Mirrors the segment-building logic in
-    cli.commands._display_continuous_timeline exactly -- see that function's
-    docstring for the segment/gap-filling/paused-block-layering behavior.
-
-    Returns (renderable, next_index) so multi-day split callers can keep
-    continuous numbering across days, same as the single-column path.
-    """
+    track_accent: str = "primary",
+) -> tuple[Text, int]:
+    """Build a timeline as a styled Rich Text renderable for dual-column output."""
     segments = []
-
     for scheduled_task in day_schedule.scheduled_tasks:
-        segments.append({
-            'start': scheduled_task.start,
-            'end': scheduled_task.end,
-            'type': 'task',
-            'data': scheduled_task,
-        })
-
+        segments.append({"start": scheduled_task.start, "end": scheduled_task.end, "type": "task", "data": scheduled_task})
     for block in day_schedule.blocked_time:
-        segments.append({
-            'start': block.start,
-            'end': block.end,
-            'type': 'blocked',
-            'data': block,
-        })
-
-    segments.sort(key=lambda x: x['start'])
+        segments.append({"start": block.start, "end": block.end, "type": "blocked", "data": block})
+    segments.sort(key=lambda x: x["start"])
 
     timeline = []
     current_time = work_start
-
     for segment in segments:
-        if current_time < segment['start']:
-            timeline.append({
-                'start': current_time,
-                'end': segment['start'],
-                'type': 'empty',
-                'data': None,
-            })
+        if current_time < segment["start"]:
+            timeline.append({"start": current_time, "end": segment["start"], "type": "empty", "data": None})
         timeline.append(segment)
-        current_time = max(current_time, segment['end'])
-
+        current_time = max(current_time, segment["end"])
     if current_time < work_end:
-        timeline.append({
-            'start': current_time,
-            'end': work_end,
-            'type': 'empty',
-            'data': None,
-        })
+        timeline.append({"start": current_time, "end": work_end, "type": "empty", "data": None})
 
     if paused_blocks:
         for block in paused_blocks:
-            timeline.append({
-                'start': block.start,
-                'end': block.end,
-                'type': 'paused',
-                'data': block,
-            })
-        timeline.sort(key=lambda seg: seg['start'])
+            timeline.append({"start": block.start, "end": block.end, "type": "paused", "data": block})
+        timeline.sort(key=lambda seg: seg["start"])
 
     display_tz = work_start.tzinfo if work_start.tzinfo else None
-
-    # force_terminal + explicit color_system are required here: without them
-    # a non-tty Console (which this offscreen one is) silently strips all
-    # ANSI styling, and Text.from_ansi below would then have nothing to
-    # parse -- the captured text would render as unstyled plain text instead
-    # of preserving the colors/bold/dim styling the segment printers apply.
     capture = Console(
-        width=max(1, (console.width - 4) // 2),
+        width=max(1, (console.width - 6) // 2),
         record=True,
         force_terminal=True,
-        color_system="standard",
+        color_system="truecolor",
+        theme=CHRONIX_THEME,
         file=_NullIO(),
     )
     current_index = start_index
@@ -415,12 +460,13 @@ def _build_timeline_renderable(
         for segment in timeline:
             print_timeline_segment(
                 index=current_index,
-                start=segment['start'],
-                end=segment['end'],
-                segment_type=segment['type'],
-                data=segment['data'],
+                start=segment["start"],
+                end=segment["end"],
+                segment_type=segment["type"],
+                data=segment["data"],
                 display_tz=display_tz,
                 target_console=capture,
+                track_accent=track_accent,
             )
             current_index += 1
 
@@ -428,14 +474,6 @@ def _build_timeline_renderable(
 
 
 class _NullIO:
-    """Discard-everything file-like object for an offscreen Rich Console.
-
-    Console(record=True) still writes to `file` as it goes; the actual
-    captured output we care about comes from `capture.capture()` /
-    `capture.export_text()`, not from this stream, so its contents are
-    never read.
-    """
-
     def write(self, *args, **kwargs):
         pass
 
@@ -444,158 +482,169 @@ class _NullIO:
 
 
 def print_dual_timeline(
-    primary_schedule,
-    secondary_schedule,
+    primary_schedule: DaySchedule,
+    secondary_schedule: DaySchedule,
     work_start: datetime,
     work_end: datetime,
     paused_blocks: Optional[list] = None,
 ) -> None:
-    """Print the primary and secondary track timelines side by side.
-
-    Falls back to a stacked rendering (primary timeline, then secondary
-    timeline, each clearly headed) when the terminal is narrower than
-    MIN_SPLIT_WIDTH, since a two-column layout below that width wraps task
-    titles and deadline lines badly enough to hurt more than it helps.
-
-    paused_blocks (recurring config blocks paused for this session -- see
-    cli.commands._display_continuous_timeline) are shown in both columns at
-    their original slot, since neither track's real scheduling is affected
-    by them either way.
-    """
+    """Print primary (amber) and secondary (teal) timelines side by side."""
     if console.width < MIN_SPLIT_WIDTH:
-        console.print("[bold]⏰ Primary Timeline[/bold]")
+        console.print("[primary.bold]◆ PRIMARY TRACK[/primary.bold] [muted]· deep focus[/muted]")
         console.print()
-        _print_single_timeline(primary_schedule, work_start, work_end, paused_blocks=paused_blocks)
+        _print_single_timeline(primary_schedule, work_start, work_end, paused_blocks=paused_blocks, track_accent="primary")
         console.print()
-        console.print("[bold]⏰ Secondary Timeline[/bold] [dim](parallel track)[/dim]")
+        console.print("[secondary.bold]◇ SECONDARY TRACK[/secondary.bold] [muted]· parallel[/muted]")
         console.print()
-        _print_single_timeline(secondary_schedule, work_start, work_end, paused_blocks=paused_blocks)
+        _print_single_timeline(secondary_schedule, work_start, work_end, paused_blocks=paused_blocks, track_accent="secondary")
         return
 
     primary_renderable, _ = _build_timeline_renderable(
-        primary_schedule, work_start, work_end, paused_blocks=paused_blocks
+        primary_schedule, work_start, work_end, paused_blocks=paused_blocks, track_accent="primary"
     )
     secondary_renderable, _ = _build_timeline_renderable(
-        secondary_schedule, work_start, work_end, paused_blocks=paused_blocks
+        secondary_schedule, work_start, work_end, paused_blocks=paused_blocks, track_accent="secondary"
     )
 
-    # Columns render pre-wrapped text (each built at half the console width
-    # above), so overflow is set to "crop" rather than re-wrapped/folded --
-    # re-wrapping already-wrapped lines here would double-wrap and misalign
-    # the two columns.
-    table = Table(box=None, show_header=True, padding=(0, 1, 0, 0), expand=True)
-    table.add_column("⏰ Primary Timeline", ratio=1, overflow="crop", no_wrap=True)
-    table.add_column("⏰ Secondary Timeline (parallel track)", ratio=1, overflow="crop", no_wrap=True)
+    table = Table(
+        box=box.SIMPLE_HEAD,
+        border_style="#4c515d",
+        show_header=True,
+        padding=(0, 1, 0, 0),
+        expand=True,
+    )
+    table.add_column("[primary.bold]◆ PRIMARY TRACK[/primary.bold] [muted]· deep focus[/muted]", ratio=1, overflow="crop", no_wrap=True)
+    table.add_column("[secondary.bold]◇ SECONDARY TRACK[/secondary.bold] [muted]· parallel[/muted]", ratio=1, overflow="crop", no_wrap=True)
     table.add_row(primary_renderable, secondary_renderable)
-
     console.print(table)
 
 
-def _print_single_timeline(day_schedule, work_start: datetime, work_end: datetime, paused_blocks: Optional[list] = None) -> None:
-    """Print one track's timeline directly to the shared console (stacked-view helper)."""
-    renderable, _ = _build_timeline_renderable(day_schedule, work_start, work_end, paused_blocks=paused_blocks)
+def _print_single_timeline(
+    day_schedule: DaySchedule,
+    work_start: datetime,
+    work_end: datetime,
+    paused_blocks: Optional[list] = None,
+    track_accent: str = "primary",
+) -> None:
+    renderable, _ = _build_timeline_renderable(
+        day_schedule, work_start, work_end, paused_blocks=paused_blocks, track_accent=track_accent
+    )
     console.print(renderable)
 
 
-def print_conflicts(conflicts: list[str]):
-    """Print deadline conflicts."""
+def print_conflicts(conflicts: list[str]) -> None:
+    """Print deadline conflicts in a focused warning strip."""
     console.print()
-    console.print("[bold yellow]⚠️  Deadline conflicts:[/bold yellow]")
-    console.print()
-    
-    for conflict in conflicts:
-        # Use Text object to avoid Rich markup interpretation of brackets
-        # Apply yellow color to bullet, rest is normal style
-        conflict_line = Text("   ")
-        conflict_line.append("•", style="yellow")
-        conflict_line.append(" " + conflict)
-        console.print(conflict_line)
-    
-    console.print()
+    lines = Text()
+    for i, conflict in enumerate(conflicts):
+        if i > 0:
+            lines.append("\n")
+        lines.append("▲ ", style="danger.bold")
+        lines.append(conflict, style="ink")
+    console.print(
+        Panel(
+            lines,
+            title=f"[danger.bold]Deadline Conflicts ({len(conflicts)})[/danger.bold]",
+            title_align="left",
+            border_style="#f05252",
+            box=box.ROUNDED,
+            padding=(0, 2),
+        )
+    )
 
 
-def print_task_details(task: Task, project_context):
-    """Print detailed task information."""
-    console.print()
-    
-    # Task title
-    title_text = Text()
-    title_text.append("📝 ", style="")
-    title_text.append(f"Task: ", style="dim")
-    title_text.append(task.title, style="bold white")
-    console.print(title_text)
-    console.print(f"   [dim]ID:[/dim] [yellow]{task.id}[/yellow]")
+def print_task_details(task: Task, project_context) -> None:
+    """Print detailed task dossier inside a clean horological panel."""
     console.print()
 
-    if task.description:
-        from rich.markup import escape
-        console.print("[bold]📄 Description[/bold]")
-        for line in task.description.split("\n"):
-            console.print(f"   {escape(line)}")
-        console.print()
-    
-    # Origin section
-    console.print("[bold]📂 Origin[/bold]")
-    console.print(f"   [dim]Project:[/dim] {project_context.project_name}")
+    grid = Table.grid(padding=(0, 3))
+    grid.add_column(style="muted", no_wrap=True)
+    grid.add_column(style="ink")
+
+    resolved = resolve_track(task)
+    track_badge = f"[primary]{resolved}[/primary]" if resolved == "primary" else f"[secondary]{resolved}[/secondary]"
+    if task.track == "auto":
+        track_badge += " [muted](auto)[/muted]"
+
+    status_label = (
+        "[live]✓ Completed[/live]"
+        if task.completed
+        else f"[live]● Active session[/live] [muted]since {task.active_since.strftime('%H:%M %Z')}[/muted]"
+        if task.is_active
+        else "[warn]◐ Paused[/warn]"
+        if task.is_paused
+        else "[muted]○ Open[/muted]"
+    )
+
+    grid.add_row("ID", f"[primary.bold]{task.id or '—'}[/primary.bold]")
+    grid.add_row("Status", status_label)
+    grid.add_row("Project", f"{escape(project_context.project_name)} [muted]({project_context.source})[/muted]")
     if task.section:
-        console.print(f"   [dim]Section:[/dim] {task.section}")
-    console.print(f"   [dim]Source:[/dim] {project_context.source}")
+        grid.add_row("Section", escape(task.section))
     if project_context and project_context.document_id:
-        console.print(f"   [dim]Document:[/dim] [cyan]{project_context.document_label()}[/cyan]")
-    console.print()
-    
-    # Duration & Deadlines section
-    console.print("[bold]⏱️  Duration & Deadlines[/bold]")
-    console.print(f"   [dim]Estimated duration:[/dim] {format_duration(task.estimated_duration)}")
-    
-    if task.deadline_user:
-        deadline_str = task.deadline_user.strftime('%Y-%m-%d %H:%M %Z')
-        console.print(f"   [dim]User deadline:[/dim] {deadline_str}")
-    else:
-        console.print(f"   [dim]User deadline:[/dim] [dim italic]Not set[/dim italic]")
-    
-    if task.deadline_external:
-        deadline_str = task.deadline_external.strftime('%Y-%m-%d %H:%M %Z')
-        console.print(f"   [dim]External deadline:[/dim] {deadline_str}")
-    else:
-        console.print(f"   [dim]External deadline:[/dim] [dim italic]Not set[/dim italic]")
-    
-    if task.deadline_computed:
-        deadline_str = task.deadline_computed.strftime('%Y-%m-%d %H:%M %Z')
-        console.print(f"   [dim]Computed deadline:[/dim] {deadline_str}")
-    
-    if task.effective_deadline:
-        deadline_str = task.effective_deadline.strftime('%Y-%m-%d %H:%M %Z')
-        console.print(f"   [dim]Effective deadline:[/dim] [bold]{deadline_str}[/bold]")
-    console.print()
-    
-    # Execution section
-    console.print("[bold]⚙️  Execution[/bold]")
-    console.print(f"   [dim]Mode:[/dim] {task.execution_mode}")
+        grid.add_row("Document", f"[secondary]{escape(project_context.document_label())}[/secondary]")
+
+    grid.add_row("Estimate", f"{format_duration(task.estimated_duration)} [muted](remaining: {format_duration(task.remaining_duration)})[/muted]")
+    grid.add_row("Execution", f"{task.execution_mode}  ·  track {track_badge}")
     if task.priority is not None:
-        console.print(f"   [dim]Priority:[/dim] P{task.priority} [dim](from source document's config)[/dim]")
-    else:
-        console.print(f"   [dim]Priority:[/dim] [dim italic]Unranked[/dim italic]")
-    console.print(f"   [dim]Ref:[/dim] {task.ref if task.ref else '[dim italic]Not set[/dim italic]'}")
+        grid.add_row("Priority", f"[primary.bold]P{task.priority}[/primary.bold] [muted](project config)[/muted]")
+
+    if task.deadline_external:
+        grid.add_row("External DL", f"[danger]{task.deadline_external.strftime('%Y-%m-%d %H:%M %Z')}[/danger]")
+    if task.deadline_user:
+        grid.add_row("User Target", f"[warn]{task.deadline_user.strftime('%Y-%m-%d %H:%M %Z')}[/warn]")
+    if task.deadline_computed:
+        grid.add_row("Computed DL", f"[secondary]{task.deadline_computed.strftime('%Y-%m-%d %H:%M %Z')}[/secondary]")
+    if task.effective_deadline:
+        grid.add_row("Effective DL", f"[ink.bold]{task.effective_deadline.strftime('%Y-%m-%d %H:%M %Z')}[/ink.bold]")
+
+    if task.ref:
+        grid.add_row("Ref", f"[secondary]@{escape(task.ref)}[/secondary]")
     if task.depends_on:
-        console.print(f"   [dim]Depends on:[/dim] {', '.join(task.depends_on)}")
-    else:
-        console.print(f"   [dim]Depends on:[/dim] [dim italic]None[/dim italic]")
-    console.print()
-    
-    # Status section
-    console.print("[bold]📊 Status[/bold]")
-    status_str = "[green]✓ Yes[/green]" if task.completed else "[dim]No[/dim]"
-    console.print(f"   [dim]Completed:[/dim] {status_str}")
-    if task.is_active:
-        console.print(f"   [dim]Work session:[/dim] [green]active[/green] [dim](since {task.active_since.strftime('%Y-%m-%d %H:%M %Z')})[/dim]")
-    elif task.is_paused:
-        console.print(f"   [dim]Work session:[/dim] [yellow]paused[/yellow]")
-    else:
-        console.print(f"   [dim]Work session:[/dim] [dim italic]None[/dim italic]")
+        grid.add_row("Depends On", ", ".join(f"@{escape(d)}" for d in task.depends_on))
+
     if task.sessions:
         actual = task.actual_duration if task.actual_duration is not None else task.compute_actual_duration()
-        console.print(f"   [dim]Sessions logged:[/dim] {len(task.sessions)} [dim]|[/dim] [dim]Actual duration:[/dim] {format_duration(actual)}")
+        grid.add_row("Sessions", f"{len(task.sessions)} logged · {format_duration(actual)} actual")
+
+    body_parts = [grid]
+    if task.description:
+        body_parts.append(Text(""))
+        desc_text = Text()
+        desc_text.append("Description\n", style="muted")
+        desc_text.append(task.description, style="ink")
+        body_parts.append(desc_text)
+
+    console.print(
+        Panel(
+            Group(*body_parts),
+            title=f"[ink.bold]{escape(task.title)}[/ink.bold]",
+            title_align="left",
+            border_style="#e89b3c" if resolved == "primary" else "#38b2ac",
+            box=box.ROUNDED,
+            padding=(1, 2),
+        )
+    )
+
+
+def print_task_position(task: Task, position: int, total_tasks: int) -> None:
+    """Print scheduling queue position explanation."""
+    line = Text()
+    line.append("  Queue rank  ", style="muted")
+    line.append(f"#{position}", style="primary.bold")
+    line.append(f" of {total_tasks}", style="muted")
+    line.append("  ·  ", style="subtle")
+    line.append(f"{format_duration(task.remaining_duration)} remaining", style="ink")
+
+    if task.effective_deadline:
+        delta = task.effective_deadline - datetime.now(timezone.utc)
+        style = "danger" if delta.total_seconds() < 0 else "warn"
+        line.append("  ·  ", style="subtle")
+        line.append(f"due in {format_duration(delta)}" if delta.total_seconds() >= 0 else "overdue", style=style)
+    else:
+        line.append("  ·  no deadline (ageing queue)", style="muted")
+
+    console.print(line)
     console.print()
 
 
@@ -603,114 +652,360 @@ def print_document_overview(
     document_label: str,
     total_tasks: int,
     incomplete_count: int,
-    completed_count: int
-):
-    """Print the header and task-count summary for a document's task listing."""
+    completed_count: int,
+) -> None:
+    """Print the header and progress summary for a project's task listing."""
     console.print()
-    console.print(f"[bold]📄 {document_label}[/bold]")
-    console.print()
-
-    table = Table(show_header=False, box=None, padding=(0, 2))
-    table.add_column("Label", style="dim")
-    table.add_column("Value", style="bold cyan")
-    table.add_row("Total tasks", str(total_tasks))
-    table.add_row("Incomplete", str(incomplete_count))
-    table.add_row("Completed", str(completed_count))
-    console.print(table)
+    pct = (completed_count / total_tasks * 100.0) if total_tasks else 0.0
+    head = Text()
+    head.append("◆ ", style="primary.bold")
+    head.append(document_label, style="ink.bold")
+    head.append("   ", style="")
+    head.append_text(_progress_bar(pct, width=14, fill_style="ok"))
+    head.append(f"  {incomplete_count} open · {completed_count} done", style="muted")
+    console.print(head)
     console.print()
 
 
-def print_task_table(tasks: list[Task]):
-    """Print a compact table of tasks for a single page of a document's task listing."""
-    table = Table(box=box.SIMPLE_HEAVY)
-    table.add_column("ID", style="yellow")
-    table.add_column("Title", style="white")
-    table.add_column("Duration", style="cyan")
-    table.add_column("Deadline", style="dim")
-    table.add_column("Mode", style="dim")
+def print_task_table(tasks: list[Task], *, show_project: bool = False, queue_map: Optional[dict[str, int]] = None) -> None:
+    """Print a sleek horological table of tasks."""
+    table = Table(
+        box=box.SIMPLE_HEAVY,
+        border_style="#4c515d",
+        header_style="muted",
+        padding=(0, 1),
+        expand=True,
+    )
+    if queue_map is not None:
+        table.add_column("#", style="subtle", justify="right", no_wrap=True)
+    table.add_column("St", justify="center", no_wrap=True)
+    table.add_column("ID", style="primary", no_wrap=True)
+    table.add_column("Title", style="ink", min_width=20, ratio=2, overflow="ellipsis", no_wrap=True)
+    if show_project:
+        table.add_column("Project", style="muted", max_width=18, overflow="ellipsis", no_wrap=True)
+    table.add_column("Trk", no_wrap=True)
+    table.add_column("Est", style="ink", justify="right", no_wrap=True)
+    table.add_column("Deadline", style="muted", no_wrap=True)
+    table.add_column("Mode", style="subtle", no_wrap=True)
 
+    now = datetime.now(timezone.utc)
     for task in tasks:
-        deadline_str = (
-            task.effective_deadline.strftime('%Y-%m-%d %H:%M')
-            if task.effective_deadline else "-"
+        if task.completed:
+            st = "[ok]✓[/ok]"
+        elif task.is_active:
+            st = "[live]●[/live]"
+        elif task.is_paused:
+            st = "[warn]◐[/warn]"
+        else:
+            st = "[subtle]○[/subtle]"
+
+        resolved = resolve_track(task)
+        trk = "[primary]PRI[/primary]" if resolved == "primary" else "[secondary]SEC[/secondary]"
+
+        if task.effective_deadline:
+            dl_text = task.effective_deadline.strftime("%m-%d %H:%M")
+            if not task.completed and task.effective_deadline < now:
+                dl_cell = f"[danger]{dl_text}[/danger]"
+            elif task.deadline_external:
+                dl_cell = f"[warn]{dl_text}[/warn]"
+            else:
+                dl_cell = dl_text
+        else:
+            dl_cell = "[subtle]—[/subtle]"
+
+        title = task.title if len(task.title) <= 56 else task.title[:53] + "…"
+        if task.completed:
+            title = f"[muted strike]{escape(title)}[/muted strike]"
+        else:
+            title = escape(title)
+
+        row: list[str] = []
+        if queue_map is not None:
+            rank = queue_map.get(task.id) if task.id else None
+            row.append(str(rank) if rank else "—")
+        row.extend([st, task.id or "—", title])
+        if show_project:
+            proj = task.project or "—"
+            if task.priority is not None:
+                proj = f"[primary]P{task.priority}[/primary] {escape(proj)}"
+            else:
+                proj = escape(proj)
+            row.append(proj)
+        row.extend(
+            [
+                trk,
+                format_duration(task.estimated_duration if task.completed else task.remaining_duration),
+                dl_cell,
+                task.execution_mode.replace("contiguous_preferred", "contig"),
+            ]
         )
-        title = task.title if len(task.title) <= 60 else task.title[:57] + "..."
-        table.add_row(
-            task.id or "-",
-            title,
-            format_duration(task.estimated_duration),
-            deadline_str,
-            task.execution_mode,
-        )
+        table.add_row(*row)
 
     console.print(table)
 
 
-def print_page_footer(page: int, per_page: int, total: int, status_label: str):
-    """Print the pagination summary line below a task table."""
-    console.print()
+def print_page_footer(page: int, per_page: int, total: int, status_label: str) -> None:
+    """Print pagination summary below a task table."""
     if total == 0:
-        console.print(f"[dim]No {status_label} tasks.[/dim]")
+        console.print(f"[muted]No {status_label} tasks.[/muted]")
         console.print()
         return
 
     start = (page - 1) * per_page + 1
     end = min(page * per_page, total)
-    console.print(f"[dim]Showing {start}-{end} of {total} {status_label} tasks.[/dim]")
+    line = Text()
+    line.append(f"Showing {start}–{end} of {total} {status_label} tasks", style="muted")
     if end < total:
-        console.print(f"[dim]Use --page {page + 1} to see more.[/dim]")
+        line.append(f"  ·  next: --page {page + 1}", style="primary")
+    console.print(line)
     console.print()
 
 
-def print_task_position(
-    task: Task,
-    position: int,
-    total_tasks: int
-):
-    """Print task scheduling position and explanation."""
-    console.print("[bold]📍 Scheduling Position[/bold]")
-    console.print(f"   [dim]Position in queue:[/dim] [bold cyan]{position}[/bold cyan] [dim]of[/dim] {total_tasks}")
+def print_projects_table(rows: list[dict]) -> None:
+    """Print configured projects in a refined horological table."""
     console.print()
-    console.print("   [dim]Explanation:[/dim]")
-    console.print(f"   [dim]•[/dim] Tasks are ordered by duration (shortest first), then deadline")
-    console.print(f"   [dim]•[/dim] This task has a [cyan]{format_duration(task.estimated_duration)}[/cyan] duration")
-    
-    if task.effective_deadline:
-        from datetime import timezone
-        time_until_deadline = task.effective_deadline - datetime.now(timezone.utc)
-        console.print(f"   [dim]•[/dim] Time until deadline: [yellow]{format_duration(time_until_deadline)}[/yellow]")
+    table = Table(box=box.SIMPLE_HEAVY, border_style="#4c515d", header_style="muted", padding=(0, 1))
+    table.add_column("Pri", justify="center", no_wrap=True)
+    table.add_column("Project", style="ink.bold")
+    table.add_column("State", no_wrap=True)
+    table.add_column("Tasks", justify="right", no_wrap=True)
+    table.add_column("Sources", style="muted")
+
+    for r in rows:
+        pri = f"[primary.bold]P{r['priority']}[/primary.bold]" if r["priority"] is not None else "[subtle]—[/subtle]"
+        state = "[ok]● synced[/ok]" if r["synced"] else "[subtle]○ pending[/subtle]"
+        counts = f"[ink]{r['open']}[/ink][muted]/{r['total']}[/muted]" if r["synced"] else "[subtle]—[/subtle]"
+        sources_str = ", ".join(
+            f"[secondary]{'local' if s['type'] == 'local_files' else 'gdoc'}[/secondary]: {escape(s['short_id'])}"
+            for s in r["sources"]
+        )
+        table.add_row(pri, escape(r["name"]), state, counts, sources_str)
+
+    console.print(table)
+    console.print("[muted]Tip: [primary]sync <project>[/primary] to refresh a single project · [primary]project <name>[/primary] to inspect tasks.[/muted]")
+    console.print()
+
+
+def print_blocks_table(rows: list[dict]) -> None:
+    """Print recurring time blocks in a crisp table."""
+    console.print()
+    table = Table(box=box.SIMPLE_HEAVY, border_style="#4c515d", header_style="muted", padding=(0, 1))
+    table.add_column("Kind", no_wrap=True)
+    table.add_column("Block", style="ink.bold")
+    table.add_column("Window", style="primary", no_wrap=True)
+    table.add_column("Days", style="muted")
+    table.add_column("Session", no_wrap=True)
+
+    for r in rows:
+        kind = r["kind"]
+        kind_glyph = "▪ break" if kind == "break" else "◐ sleep" if kind == "sleep" else "▣ meeting"
+        state = "[warn]╳ paused[/warn]" if r["paused"] else "[ok]● active[/ok]"
+        table.add_row(kind_glyph, escape(r["name"]), r["window"], r["days"], state)
+
+    console.print(table)
+    console.print("[muted]Pausing applies to this session only; config.toml is never modified.[/muted]")
+    console.print()
+
+
+def print_status_dashboard(
+    *,
+    now: datetime,
+    tz_name: str,
+    work_window: str,
+    active_tasks: list[Task],
+    next_primary: Optional[ScheduledTask],
+    next_secondary: Optional[ScheduledTask],
+    primary_scheduled: timedelta,
+    primary_available: timedelta,
+    incomplete_count: int,
+    completed_count: int,
+    overdue_count: int,
+    conflict_count: int,
+    paused_blocks_count: int,
+    last_sync: Optional[datetime],
+) -> None:
+    """Render the at-a-glance terminal cockpit (`chronix status`)."""
+    console.print()
+    header = Text()
+    header.append("◐ ", style="primary.bold")
+    header.append("Chronix Cockpit", style="ink.bold")
+    header.append(f"   {now.strftime('%A, %b %d · %H:%M')} {tz_name}", style="muted")
+    header.append(f"   [{work_window}]", style="primary")
+    console.print(header)
+    console.print(Rule(style="subtle"))
+
+    # Active focus session highlight
+    if active_tasks:
+        for t in active_tasks:
+            elapsed = t.compute_actual_duration()
+            if t.active_since:
+                elapsed += max(datetime.now(timezone.utc) - t.active_since, timedelta())
+            pct = min(100.0, (elapsed.total_seconds() / max(1.0, t.estimated_duration.total_seconds())) * 100.0)
+            row = Text()
+            row.append("● LIVE  ", style="live")
+            row.append(t.title, style="ink.bold")
+            row.append(f"  #{t.id}", style="primary")
+            row.append("\n        ", style="")
+            row.append_text(_progress_bar(pct, width=18, fill_style="live"))
+            row.append(f"  {format_duration(elapsed)} / {format_duration(t.estimated_duration)}", style="muted")
+            console.print(Panel(row, border_style="#34d399", box=box.ROUNDED, padding=(0, 2)))
+
+    grid = Table.grid(padding=(0, 3))
+    grid.add_column(style="muted", no_wrap=True)
+    grid.add_column(style="ink")
+
+    if next_primary:
+        grid.add_row(
+            "◆ Primary",
+            f"[primary]{next_primary.start.strftime('%H:%M')}–{next_primary.end.strftime('%H:%M')}[/primary]  "
+            f"[ink.bold]{escape(next_primary.task.title)}[/ink.bold] [muted](#{next_primary.task.id})[/muted]",
+        )
     else:
-        console.print(f"   [dim]•[/dim] No deadline set [dim](lower priority)[/dim]")
-    
+        grid.add_row("◆ Primary", "[muted]No remaining primary tasks today[/muted]")
+
+    if next_secondary:
+        grid.add_row(
+            "◇ Secondary",
+            f"[secondary]{next_secondary.start.strftime('%H:%M')}–{next_secondary.end.strftime('%H:%M')}[/secondary]  "
+            f"[ink]{escape(next_secondary.task.title)}[/ink] [muted](#{next_secondary.task.id})[/muted]",
+        )
+    else:
+        grid.add_row("◇ Secondary", "[muted]No remaining secondary tasks today[/muted]")
+
+    pct = (
+        min(100.0, (primary_scheduled.total_seconds() / primary_available.total_seconds()) * 100.0)
+        if primary_available > timedelta()
+        else 0.0
+    )
+    load_text = Text()
+    load_text.append_text(_progress_bar(pct, width=16))
+    load_text.append(
+        f"  {int(round(pct))}%  ({format_duration(primary_scheduled)} scheduled)",
+        style="muted",
+    )
+    grid.add_row("Today Load", load_text)
+
+    backlog_str = f"[ink.bold]{incomplete_count}[/ink.bold] open  ·  [ok]{completed_count}[/ok] done"
+    if overdue_count:
+        backlog_str += f"  ·  [danger.bold]{overdue_count} overdue[/danger.bold]"
+    grid.add_row("Backlog", backlog_str)
+
+    health_parts = []
+    if last_sync:
+        health_parts.append(f"[ok]synced {last_sync.astimezone(now.tzinfo).strftime('%H:%M')}[/ok]")
+    if paused_blocks_count:
+        health_parts.append(f"[warn]{paused_blocks_count} block(s) paused[/warn]")
+    if conflict_count:
+        health_parts.append(f"[danger]{conflict_count} sync conflict(s)[/danger]")
+    if health_parts:
+        grid.add_row("Health", "  ·  ".join(health_parts))
+
+    console.print(grid)
     console.print()
 
 
-def print_error(message: str):
+def print_help_catalog() -> None:
+    """Print grouped, scannable command catalog."""
+    console.print()
+    head = Text()
+    head.append("◐ ", style="primary.bold")
+    head.append("Chronix Command Reference", style="ink.bold")
+    console.print(head)
+    console.print(Rule(style="subtle"))
+
+    groups = [
+        (
+            "Schedule & Focus",
+            [
+                ("status", "At-a-glance cockpit: active session, next tracks, load"),
+                ("next", "Show active work session & immediate next task"),
+                ("today [HH:MM] [--split]", "Today's timeline (--split shows primary + secondary)"),
+                ("schedule [days|s-e|from d]", "Multi-day projection, day range, or future forecast"),
+                ("calendar [HH:MM] [--force] [--split]", "Sync today's schedule to Google Calendar"),
+            ],
+        ),
+        (
+            "Task Lifecycle",
+            [
+                ("tasks [--project P] [--track T] [--search Q]", "Unified searchable backlog across all projects"),
+                ("add [<dur> <title>] [flags]", "Create task (no args opens full-screen form)"),
+                ("update [<id>] [flags] [--source P]", "Edit fields (no args / ID opens form)"),
+                ("done / undone [<id>] [--source P]", "Complete or reopen a task"),
+                ("resume / pause [<id>] [--source P]", "Start or pause a timed work session"),
+                ("explain <id>", "Full dossier & queue rank for a task"),
+                ("delete [<id>] [--source P]", "Permanently delete a task"),
+            ],
+        ),
+        (
+            "Quick Task Modifiers",
+            [
+                ("rename <id> <title>", "Rename a task"),
+                ("duration <id> <dur>", "Update duration estimate (e.g. 2h, 45m)"),
+                ("deadline <id> <ISO|-> [--user]", "Set or clear external/user deadline"),
+                ("deadlines <id>|--source P|--all [--dry-run]", "Backfill computed backlog deadlines"),
+                ("mode <id> <atomic|flex|contiguous_preferred>", "Change execution mode"),
+                ("track <id> <auto|primary|secondary>", "Assign schedule track"),
+                ("meta [<id>] [k=v ...] [--remove k]", "Edit or remove arbitrary metadata"),
+            ],
+        ),
+        (
+            "Projects, Rhythm & Config",
+            [
+                ("sync [project ...]", "Fetch & parse all or selected projects"),
+                ("projects", "List configured projects, priorities, and sources"),
+                ("project <name> [--page N] [--status S]", "Paginated task table for one project"),
+                ("tabs <name>", "List Google Docs tabs for a project"),
+                ("conflicts", "Inspect cross-source task conflicts"),
+                ("blocks [pause|resume <name|kind|all>]", "View or toggle session time blocks"),
+                ("graph <add|update|show|history|ready> ...", "Manage progressive subtask DAGs and history"),
+                ("notify <status|send> ...", "Check Notify WhatsApp gateway or send alert"),
+                ("config <init|show|path|validate|reload>", "Manage ~/.config/chronix/config.toml"),
+            ],
+        ),
+        (
+            "Web UI & Shell",
+            [
+                ("web [--port 8766] [--open] [--demo]", "Launch the Chronix Web UI & local API"),
+                ("clear / cls", "Clear terminal screen"),
+                ("help", "Show this command catalog"),
+                ("exit / quit", "Exit the interactive shell"),
+            ],
+        ),
+    ]
+
+    for title, rows in groups:
+        console.print(f"[primary.bold]{title}[/primary.bold]")
+        table = Table(show_header=False, box=None, padding=(0, 2, 0, 2))
+        table.add_column("Cmd", style="secondary", width=44, no_wrap=True)
+        table.add_column("Desc", style="muted")
+        for cmd, desc in rows:
+            table.add_row(escape(cmd), escape(desc))
+        console.print(table)
+        console.print()
+
+
+def print_error(message: str) -> None:
     """Print an error message."""
-    from rich.markup import escape
-    console.print(f"[bold red]Error:[/bold red] {escape(message)}")
+    console.print(f"[danger.bold]✕ Error:[/danger.bold] {escape(message)}")
 
 
-def print_warning(message: str):
+def print_warning(message: str) -> None:
     """Print a warning message."""
-    from rich.markup import escape
-    console.print(f"[yellow]⚠️[/yellow]  {escape(message)}")
+    console.print(f"[warn.bold]▲[/warn.bold] {escape(message)}")
 
 
-def print_success(message: str):
+def print_success(message: str) -> None:
     """Print a success message."""
-    from rich.markup import escape
-    console.print(f"[green]✓[/green] {escape(message)}")
+    console.print(f"[live]✓[/live] {escape(message)}")
 
 
-def print_info(message: str):
+def print_info(message: str) -> None:
     """Print an informational message."""
-    from rich.markup import escape
-    console.print(f"[cyan]ℹ[/cyan]  {escape(message)}")
+    console.print(f"[secondary]◐[/secondary] {escape(message)}")
 
 
-def print_section_header(text: str):
+def print_section_header(text: str) -> None:
     """Print a section header."""
     console.print()
-    console.print(f"[bold]{text}[/bold]")
+    console.print(f"[ink.bold]{escape(text)}[/ink.bold]")
     console.print()

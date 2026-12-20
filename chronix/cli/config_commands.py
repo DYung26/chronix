@@ -1,203 +1,151 @@
-"""Configuration management commands for the CLI."""
+"""Configuration management commands for the Chronix CLI."""
 
-from pathlib import Path
-from typing import Optional
+from datetime import time
 
+from rich import box
+from rich.markup import escape
+from rich.panel import Panel
+from rich.rule import Rule
+from rich.table import Table
+from rich.text import Text
+
+from chronix.cli.formatting import (
+    console,
+    print_error,
+    print_info,
+    print_success,
+    print_warning,
+)
 from chronix.config import ChronixConfig
+from chronix.config.settings import TimeBlockConfig
 
 
 def config_init_command(args: list[str]) -> int:
-    """
-    Initialize a default configuration file.
-    
-    Usage: config init [--force]
-    """
+    """Initialize a default configuration file. Usage: config init [--force]"""
     force = "--force" in args or "-f" in args
-    
     config_path = ChronixConfig.get_default_path()
-    
+
     if config_path.exists() and not force:
-        print(f"Configuration file already exists: {config_path}")
-        print("Use --force to overwrite")
+        print_warning(f"Configuration file already exists: {config_path}")
+        console.print("[muted]Use --force to overwrite.[/muted]")
         return 1
-    
+
     try:
-        # Create default configuration with sensible defaults
         config = ChronixConfig()
-        
-        # Add a default lunch break
-        from datetime import time
-        from chronix.config.settings import TimeBlockConfig
-        
         config.scheduling.breaks.append(
             TimeBlockConfig(
                 start_time=time(12, 0),
                 end_time=time(13, 0),
                 kind="break",
                 label="Lunch",
-                days=["monday", "tuesday", "wednesday", "thursday", "friday"]
+                days=["monday", "tuesday", "wednesday", "thursday", "friday"],
             )
         )
-        
-        # Save configuration
         config.to_toml(config_path)
-        
-        print(f"✓ Configuration initialized at: {config_path}")
-        print()
-        print("Default settings:")
-        print(f"  Work hours: {config.scheduling.work_start_time} - {config.scheduling.work_end_time}")
-        print(f"  Timezone: {config.scheduling.timezone}")
-        print(f"  Default task duration: {config.scheduling.default_task_duration_minutes} minutes")
-        print()
-        print("Edit the file to customize your schedule, breaks, and meetings.")
-        
+
+        print_success(f"Configuration initialized at {config_path}")
+        console.print(
+            f"[muted]Work hours:[/muted] [primary]{config.scheduling.work_start_time.strftime('%H:%M')}–"
+            f"{config.scheduling.work_end_time.strftime('%H:%M')}[/primary]  "
+            f"[subtle]·[/subtle]  [muted]Timezone:[/muted] {config.scheduling.timezone}  "
+            f"[subtle]·[/subtle]  [muted]Default estimate:[/muted] {config.scheduling.default_task_duration_minutes}m"
+        )
+        console.print()
         return 0
-    
     except Exception as e:
-        print(f"Failed to initialize configuration: {e}")
+        print_error(f"Failed to initialize configuration: {e}")
         return 1
 
 
 def config_show_command(args: list[str]) -> int:
-    """
-    Show current configuration.
-    
-    Usage: config show
-    """
+    """Show current configuration. Usage: config show"""
     try:
         config_path = ChronixConfig.get_default_path()
-        
         if not config_path.exists():
-            print(f"No configuration found at: {config_path}")
-            print("Run 'chronix config init' to create a default configuration.")
+            print_warning(f"No configuration found at {config_path}")
+            console.print("[muted]Run [primary]chronix config init[/primary] to create a default configuration.[/muted]")
             return 1
-        
+
         config = ChronixConfig.from_toml(config_path)
-        
-        print(f"Configuration: {config_path}")
-        print()
-        
-        # Scheduling settings
-        print("📅 Scheduling:")
+
+        console.print()
+        head = Text()
+        head.append("◐ ", style="primary.bold")
+        head.append("Configuration", style="ink.bold")
+        head.append(f"   {config_path}", style="muted")
+        console.print(head)
+        console.print(Rule(style="subtle"))
+
+        grid = Table.grid(padding=(0, 3))
+        grid.add_column(style="muted", no_wrap=True)
+        grid.add_column(style="ink")
+
         windows = config.scheduling.effective_work_windows()
-        if len(windows) == 1:
-            print(f"   Work hours: {windows[0].start_time.strftime('%H:%M')} - {windows[0].end_time.strftime('%H:%M')}")
-        else:
-            window_strs = ", ".join(f"{w.start_time.strftime('%H:%M')}–{w.end_time.strftime('%H:%M')}" for w in windows)
-            print(f"   Work windows: {window_strs}")
-        print(f"   Timezone: {config.scheduling.timezone}")
-        print(f"   Default task duration: {config.scheduling.default_task_duration_minutes} minutes")
-        print()
-        
-        # Sleep windows
-        if config.scheduling.sleep_windows:
-            print("😴 Sleep windows:")
-            for block in config.scheduling.sleep_windows:
-                days = ", ".join(block.days[:3]) + ("..." if len(block.days) > 3 else "")
-                print(f"   {block.start_time.strftime('%H:%M')} - {block.end_time.strftime('%H:%M')} ({days})")
-            print()
-        
-        # Breaks
-        if config.scheduling.breaks:
-            print("☕ Breaks:")
-            for block in config.scheduling.breaks:
-                days = ", ".join(block.days[:3]) + ("..." if len(block.days) > 3 else "")
-                label = f" - {block.label}" if block.label else ""
-                print(f"   {block.start_time.strftime('%H:%M')} - {block.end_time.strftime('%H:%M')} ({days}){label}")
-            print()
-        
-        # Meetings
-        if config.scheduling.meetings:
-            print("📞 Recurring meetings:")
-            for block in config.scheduling.meetings:
-                days = ", ".join(block.days[:3]) + ("..." if len(block.days) > 3 else "")
-                label = f" - {block.label}" if block.label else ""
-                print(f"   {block.start_time.strftime('%H:%M')} - {block.end_time.strftime('%H:%M')} ({days}){label}")
-            print()
-        
-        # Projects and their sources
-        print("📄 Projects:")
-        print(f"   Auth method: {config.google_docs.auth_method}")
-        print(f"   Credentials: {config.google_docs.credentials_path}")
-        print(f"   Token cache: {config.google_docs.token_path}")
+        window_strs = ", ".join(
+            f"{w.start_time.strftime('%H:%M')}–{w.end_time.strftime('%H:%M')}" for w in windows
+        )
+        grid.add_row("Work Windows", f"[primary]{window_strs}[/primary]")
+        grid.add_row("Timezone", config.scheduling.timezone)
+        grid.add_row("Default Est.", f"{config.scheduling.default_task_duration_minutes}m")
+        grid.add_row("Google Auth", f"{config.google_docs.auth_method} [muted]({config.google_docs.credentials_path})[/muted]")
+        grid.add_row(
+            "Time Blocks",
+            f"{len(config.scheduling.sleep_windows)} sleep · {len(config.scheduling.breaks)} break(s) · {len(config.scheduling.meetings)} meeting(s)",
+        )
+        grid.add_row(
+            "Startup",
+            " ; ".join(" ".join(tokens) for tokens in config.startup.commands) or "none",
+        )
+        console.print(grid)
+        console.print()
+
         if config.projects:
-            print(f"   Projects: {len(config.projects)} configured")
+            table = Table(box=box.SIMPLE_HEAVY, border_style="#4c515d", header_style="muted", padding=(0, 1))
+            table.add_column("Pri", justify="center", no_wrap=True)
+            table.add_column("Project", style="ink.bold")
+            table.add_column("Sources", style="muted")
             ranked = sorted(
                 config.projects,
-                key=lambda p: p.priority if p.priority is not None else float("inf")
+                key=lambda p: p.priority if p.priority is not None else float("inf"),
             )
-            for project in ranked[:3]:
-                label = project.label()
-                priority_str = f" [priority {project.priority}]" if project.priority is not None else ""
-                source_types = ", ".join(s.type for s in project.sources)
-                print(f"     • {label}{priority_str} ({source_types})")
-            if len(ranked) > 3:
-                print(f"     ... and {len(ranked) - 3} more")
+            for project in ranked:
+                pri = f"[primary]P{project.priority}[/primary]" if project.priority is not None else "[subtle]—[/subtle]"
+                srcs = ", ".join(s.type for s in project.sources)
+                table.add_row(pri, escape(project.label()), srcs)
+            console.print(table)
         else:
-            print(f"   Projects: None configured")
-        print()
-        
-        # Startup commands
-        print("🚀 Startup:")
-        for tokens in config.startup.commands:
-            print(f"   {' '.join(tokens)}")
-        
+            print_info("No projects configured yet.")
+
+        console.print()
         return 0
-    
     except Exception as e:
-        print(f"Failed to load configuration: {e}")
+        print_error(f"Failed to load configuration: {e}")
         return 1
 
 
 def config_path_command(args: list[str]) -> int:
-    """
-    Show the configuration file path.
-    
-    Usage: config path
-    """
-    config_path = ChronixConfig.get_default_path()
-    print(config_path)
+    """Show the configuration file path. Usage: config path"""
+    print(ChronixConfig.get_default_path())
     return 0
 
 
 def config_reload_command(args: list[str]) -> int:
-    """
-    Reload configuration from disk into the current session.
-
-    Usage: config reload
-
-    Chronix loads config.toml once (at REPL startup, or on-demand in
-    one-shot mode) and keeps using that in-memory copy for the rest of the
-    session. Edits made to config.toml on disk have no effect until this is
-    run, or the session is restarted.
-    """
+    """Reload configuration from disk into the current session. Usage: config reload"""
     from chronix.cli.commands import _context
 
     config_path = ChronixConfig.get_default_path()
-
     if not config_path.exists():
-        print(f"No configuration found at: {config_path}")
+        print_error(f"No configuration found at {config_path}")
         return 1
 
     try:
         config = ChronixConfig.from_toml(config_path)
     except Exception as e:
-        print(f"Failed to reload configuration: {e}")
-        print("Your existing in-memory configuration is unchanged.")
+        print_error(f"Failed to reload configuration: {e}")
+        console.print("[muted]Your existing in-memory configuration is unchanged.[/muted]")
         return 1
 
     _context.config = config
-
-    # Project priority gets baked into each synced project's ProjectContext
-    # at sync time, and from there stamped onto each Task the first time
-    # it's aggregated (TaskAggregator._enrich_task_with_project only assigns
-    # task.priority when it's still None, so it never overwrites after that
-    # first stamp). It's not re-read from config afterwards, so without
-    # this, editing a project's priority in config.toml and running
-    # `config reload` has no effect on scheduling until a full `sync`
-    # rebuilds the Task objects from scratch. Refresh it here, in place, and
-    # reset task.priority so the next aggregate() call re-stamps it from the
-    # freshly reloaded config.
     refreshed_projects = 0
     refreshed_tasks = 0
     for project in _context.projects:
@@ -210,78 +158,43 @@ def config_reload_command(args: list[str]) -> int:
             task.priority = None
             refreshed_tasks += 1
 
-    print(f"✓ Configuration reloaded from: {config_path}")
+    print_success(f"Reloaded configuration from {config_path}")
     if refreshed_projects:
-        print(f"✓ Refreshed priority for {refreshed_projects} synced project(s) ({refreshed_tasks} task(s)).")
+        console.print(
+            f"[muted]Refreshed priorities for {refreshed_projects} synced project(s) ({refreshed_tasks} task(s)).[/muted]"
+        )
     return 0
 
 
 def config_validate_command(args: list[str]) -> int:
-    """
-    Validate the current configuration file.
-    
-    Usage: config validate
-    """
+    """Validate the current configuration file. Usage: config validate"""
     try:
         config_path = ChronixConfig.get_default_path()
-        
         if not config_path.exists():
-            print(f"No configuration found at: {config_path}")
+            print_error(f"No configuration found at {config_path}")
             return 1
-        
-        print(f"Validating: {config_path}")
-        
+
         config = ChronixConfig.from_toml(config_path)
-        
-        print("✓ Configuration is valid")
-        print()
-        print("Summary:")
         windows = config.scheduling.effective_work_windows()
-        if len(windows) == 1:
-            print(f"  • Work hours: {windows[0].start_time} - {windows[0].end_time}")
-        else:
-            window_strs = ", ".join(f"{w.start_time}–{w.end_time}" for w in windows)
-            print(f"  • Work windows: {window_strs}")
-        print(f"  • Sleep windows: {len(config.scheduling.sleep_windows)}")
-        print(f"  • Breaks: {len(config.scheduling.breaks)}")
-        print(f"  • Meetings: {len(config.scheduling.meetings)}")
-        print(f"  • Projects: {len(config.projects)}")
-        print(f"  • Startup commands: {len(config.startup.commands)}")
-        
+        window_strs = ", ".join(
+            f"{w.start_time.strftime('%H:%M')}–{w.end_time.strftime('%H:%M')}" for w in windows
+        )
+        print_success(f"Valid configuration: {config_path}")
+        console.print(
+            f"[muted]Windows:[/muted] [primary]{window_strs}[/primary]  "
+            f"[subtle]·[/subtle]  [muted]Projects:[/muted] {len(config.projects)}  "
+            f"[subtle]·[/subtle]  [muted]Blocks:[/muted] "
+            f"{len(config.scheduling.sleep_windows) + len(config.scheduling.breaks) + len(config.scheduling.meetings)}  "
+            f"[subtle]·[/subtle]  [muted]Startup:[/muted] {len(config.startup.commands)}"
+        )
         return 0
-    
     except Exception as e:
-        print(f"✗ Configuration is invalid: {e}")
+        print_error(f"Configuration is invalid: {e}")
         return 1
 
 
 def config_command(args: list[str]) -> int:
-    """
-    Configuration management command dispatcher.
-    
-    Usage: config <subcommand>
-    
-    Subcommands:
-      init      Initialize a default configuration file
-      show      Display current configuration
-      path      Show configuration file path
-      validate  Validate configuration file
-      reload    Reload config.toml into the current session
-    """
-    if not args:
-        print("Usage: config <subcommand>")
-        print()
-        print("Subcommands:")
-        print("  init      Initialize a default configuration file")
-        print("  show      Display current configuration")
-        print("  path      Show configuration file path")
-        print("  validate  Validate configuration file")
-        print("  reload    Reload config.toml into the current session")
-        return 1
-    
-    subcommand = args[0]
-    subargs = args[1:]
-    
+    """Configuration management command dispatcher. Usage: config <init|show|path|validate|reload>"""
     subcommands = {
         "init": config_init_command,
         "show": config_show_command,
@@ -289,10 +202,24 @@ def config_command(args: list[str]) -> int:
         "validate": config_validate_command,
         "reload": config_reload_command,
     }
-    
-    if subcommand not in subcommands:
-        print(f"Unknown subcommand: {subcommand}")
-        print("Run 'chronix config' to see available subcommands")
+
+    if not args:
+        table = Table(show_header=False, box=None, padding=(0, 2))
+        table.add_column("Sub", style="primary")
+        table.add_column("Desc", style="muted")
+        table.add_row("init [--force]", "Initialize default ~/.config/chronix/config.toml")
+        table.add_row("show", "Display current configuration")
+        table.add_row("path", "Print configuration file path")
+        table.add_row("validate", "Validate configuration syntax and schema")
+        table.add_row("reload", "Reload config.toml into the live session")
+        console.print(Panel(table, title="[ink.bold]config <subcommand>[/ink.bold]", title_align="left", border_style="#4c515d", box=box.ROUNDED))
         return 1
-    
+
+    subcommand = args[0]
+    subargs = args[1:]
+    if subcommand not in subcommands:
+        print_error(f"Unknown config subcommand: '{subcommand}'")
+        console.print("[muted]Valid subcommands: init, show, path, validate, reload[/muted]")
+        return 1
+
     return subcommands[subcommand](subargs)

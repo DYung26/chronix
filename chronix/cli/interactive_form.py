@@ -1,13 +1,4 @@
-"""Full-screen interactive form for task add/update, and simple line prompts
-for single-value commands (delete/done/undone/pause/resume/task-id lookups).
-
-The form is one shared component used by both `add` (fields start empty) and
-`update` (fields start prefilled with the task's current values), navigated
-with Tab/Shift+Tab and Up/Down between fields, arrow keys within a field's
-text, and a dedicated key to submit. Cancelling (Escape or Ctrl+C) aborts
-without invoking the caller's submit callback, so no fields are ever applied
-on a cancelled form.
-"""
+"""Full-screen interactive form for task add/update, styled in Chronix's horological palette."""
 
 from dataclasses import dataclass
 from datetime import timezone
@@ -27,15 +18,18 @@ from chronix.core.metadata import parse_deadline, parse_duration
 _VALID_MODES = ("atomic", "flex", "contiguous_preferred")
 _VALID_TRACKS = ("auto", "primary", "secondary")
 
-_FORM_STYLE = Style.from_dict({
-    "frame.label": "fg:cyan bold",
-    "field-label": "fg:cyan",
-    "field-label.focused": "fg:cyan bold",
-    "field-error": "fg:red",
-    "help-text": "fg:#888888",
-    "text-area": "",
-    "text-area.focused": "bg:#1c1c1c",
-})
+_FORM_STYLE = Style.from_dict(
+    {
+        "frame.border": "fg:#4c515d",
+        "frame.label": "fg:#e89b3c bold",
+        "field-label": "fg:#a1a5b0",
+        "field-label.focused": "fg:#e89b3c bold",
+        "field-error": "fg:#f05252 bold",
+        "help-text": "fg:#686d7a",
+        "text-area": "fg:#f3f2ee",
+        "text-area.focused": "bg:#1b1f27 fg:#f3f2ee",
+    }
+)
 
 
 @dataclass
@@ -135,7 +129,7 @@ class TaskForm:
         lines = []
         for f in self.fields:
             if f.key in self._errors:
-                lines.append(("class:field-error", "  " + f.label + ": " + self._errors[f.key] + "\n"))
+                lines.append(("class:field-error", "  ✕ " + f.label + ": " + self._errors[f.key] + "\n"))
         return lines
 
     def _label_style(self, f):
@@ -144,13 +138,15 @@ class TaskForm:
         return "class:field-label"
 
     def _build_field_row(self, f):
-        content = HSplit([
-            Window(
-                FormattedTextControl(lambda f=f: [(self._label_style(f), f.label + ":")]),
-                dont_extend_height=True,
-            ),
-            self._text_areas[f.key],
-        ])
+        content = HSplit(
+            [
+                Window(
+                    FormattedTextControl(lambda f=f: [(self._label_style(f), f.label + ":")]),
+                    dont_extend_height=True,
+                ),
+                self._text_areas[f.key],
+            ]
+        )
         if f.help_text:
             help_window = Window(
                 FormattedTextControl([("class:help-text", "  " + f.help_text)]),
@@ -168,12 +164,14 @@ class TaskForm:
         )
 
         help_line = Window(
-            FormattedTextControl([("class:help-text", "Tab/Down next field  |  Shift+Tab/Up previous  |  Ctrl+S submit  |  Esc cancel")]),
+            FormattedTextControl(
+                [("class:help-text", "Tab/↓ next  ·  Shift+Tab/↑ prev  ·  Ctrl+S submit  ·  Esc cancel")]
+            ),
             dont_extend_height=True,
         )
 
         body = HSplit(field_rows + [error_window, help_line])
-        root = Frame(body, title=self.title, style="class:frame.label")
+        root = Frame(body, title=f"◐ {self.title}", style="class:frame.label")
 
         kb = KeyBindings()
 
