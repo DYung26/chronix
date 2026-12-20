@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Circle,
@@ -83,6 +83,7 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
   const [revisions, setRevisions] = useState<GraphRevision[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [saving, setSaving] = useState(false);
+  const loadSeqRef = useRef(0);
 
   // Edit fields for selected node
   const [editTitle, setEditTitle] = useState("");
@@ -101,12 +102,14 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
   const [creating, setCreating] = useState(false);
 
   const loadGraph = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const [graphRes, readyRes] = await Promise.all([
         api.getGraph({ project: projectFilter || undefined }),
         api.getReadyGraphNodes(projectFilter || undefined),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setNodes(graphRes.nodes);
       setEdges(graphRes.edges);
       setSummary(graphRes.summary);
@@ -116,9 +119,10 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
         return graphRes.nodes[0]?.id ?? null;
       });
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       onToast("error", "Failed to load task graph", err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [projectFilter, onToast]);
 
@@ -219,12 +223,24 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
     if (!selectedNode || selectedNode.status === status) return;
     setSaving(true);
     try {
-      await api.updateGraphNode(selectedNode.id, {
+      const payload: Parameters<typeof api.updateGraphNode>[1] = {
         status,
         actor: "human",
-        reason: `Status changed to ${status} in dashboard`,
-      });
-      onToast("success", "Node status updated", `${selectedNode.title} → ${status}`);
+        reason: editReason.trim() || `Status changed to ${status} in dashboard`,
+      };
+      const trimmedTitle = editTitle.trim();
+      if (trimmedTitle && trimmedTitle !== selectedNode.title) {
+        payload.title = trimmedTitle;
+      }
+      if (editPlan !== (selectedNode.plan || "")) {
+        payload.plan = editPlan;
+      }
+      const trimmedAssignee = editAssignee.trim() || null;
+      if (trimmedAssignee !== (selectedNode.assignee || null)) {
+        payload.assignee = trimmedAssignee;
+      }
+      await api.updateGraphNode(selectedNode.id, payload);
+      onToast("success", "Node status updated", `${trimmedTitle || selectedNode.title} → ${status}`);
       await loadGraph();
     } catch (err) {
       onToast("error", "Update failed", err instanceof Error ? err.message : String(err));

@@ -50,19 +50,19 @@ export function formatEditorialDate(
   isoOrDate: string,
   timeZone?: string
 ): { weekday: string; monthDay: string } {
-  const d = /^\d{4}-\d{2}-\d{2}$/.test(isoOrDate)
-    ? new Date(`${isoOrDate}T12:00:00Z`)
-    : new Date(isoOrDate);
+  const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(isoOrDate);
+  const d = isDateOnly ? new Date(`${isoOrDate}T12:00:00Z`) : new Date(isoOrDate);
   if (Number.isNaN(d.getTime())) return { weekday: "Today", monthDay: isoOrDate };
+  const effectiveTz = isDateOnly ? "UTC" : timeZone || undefined;
   try {
     const weekday = new Intl.DateTimeFormat(undefined, {
       weekday: "long",
-      timeZone: timeZone || undefined,
+      timeZone: effectiveTz,
     }).format(d);
     const monthDay = new Intl.DateTimeFormat(undefined, {
       month: "long",
       day: "numeric",
-      timeZone: timeZone || undefined,
+      timeZone: effectiveTz,
     }).format(d);
     return { weekday, monthDay };
   } catch {
