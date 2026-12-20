@@ -47,37 +47,126 @@ class OAuthAuth(AuthStrategy):
         self.token_path = token_path
         self.scopes = scopes
         self._credentials = None
+        self._token_mtime: int | None = None
+
+    def _current_token_mtime(self) -> int | None:
+        try:
+            return self.token_path.stat().st_mtime_ns
+        except OSError:
+            return None
+
+    def _load_token_from_disk(self):
+        mtime = self._current_token_mtime()
+        if mtime is None:
+            return None
+        creds = Credentials.from_authorized_user_file(str(self.token_path), self.scopes)
+        self._credentials = creds
+        self._token_mtime = mtime
+        return creds
+
+    def _save_token_to_disk(self, creds) -> None:
+        self.token_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.token_path, "w") as token_file:
+            token_file.write(creds.to_json())
+        self._credentials = creds
+        self._token_mtime = self._current_token_mtime()
+
+    def start_manual_oauth(self) -> dict:
+        """Start a browserless/dashboard OAuth session and return authorization metadata."""
+        if not self.credentials_path.exists():
+            raise FileNotFoundError(
+                f"OAuth credentials not found at {self.credentials_path}. "
+                "Download OAuth client credentials from Google Cloud Console."
+            )
+        with open(self.credentials_path, encoding="utf-8") as credentials_file:
+            client_config = json.load(credentials_file)
+        if "installed" not in client_config:
+            raise RuntimeError(
+                "Browserless OAuth requires an installed-app OAuth client in "
+                f"{self.credentials_path}. A web client needs a reachable, registered HTTPS callback."
+            )
+
+        flow = InstalledAppFlow.from_client_secrets_file(str(self.credentials_path), self.scopes)
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+
+        redirect_uri = f"http://localhost:{port}/"
+        flow.redirect_uri = redirect_uri
+        authorization_url, expected_state = flow.authorization_url(
+            access_type="offline",
+            prompt="consent",
+        )
+        return {
+            "flow": flow,
+            "auth_url": authorization_url,
+            "state": expected_state,
+            "port": port,
+            "redirect_uri": redirect_uri,
+        }
+
+    def complete_manual_oauth(self, session: dict, callback_url: str):
+        """Validate a pasted loopback callback URL, exchange for tokens, and persist them."""
+        parsed = urlparse(callback_url.strip())
+        query = parse_qs(parsed.query)
+        expected_port = session["port"]
+        expected_state = session["state"]
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname not in {"localhost", "127.0.0.1"}
+            or parsed.port != expected_port
+            or parsed.path not in {"/", ""}
+            or not query.get("code")
+            or query.get("state", [None])[0] != expected_state
+        ):
+            raise ValueError(
+                "The pasted URL is not the expected OAuth callback or its state does not match. "
+                "Start sign-in again and paste the full localhost redirect URL after approval."
+            )
+
+        flow = session["flow"]
+        flow.fetch_token(authorization_response=callback_url.strip().replace("http://", "https://", 1))
+        self._save_token_to_disk(flow.credentials)
+        return flow.credentials
 
     def get_credentials(self, interactive: bool = True):
         """Return usable OAuth credentials, optionally allowing interactive auth.
 
-        Existing credentials are always loaded first. Expired credentials with a
+        Existing credentials are always loaded first, and reloaded automatically
+        when ``token.json`` changes on disk (for example, after CLI or dashboard
+        re-authentication in another process). Expired credentials with a
         refresh token are refreshed before interactive authentication is considered.
-        MCP callers pass ``interactive=False`` so a missing/unrefreshable credential
-        never attempts to launch a browser.
+        MCP and API callers pass ``interactive=False`` so a missing/unrefreshable
+        credential never attempts to launch a browser.
         """
-        creds = self._credentials
-
-        if creds is None and self.token_path.exists():
-            creds = Credentials.from_authorized_user_file(str(self.token_path), self.scopes)
-            self._credentials = creds
+        disk_mtime = self._current_token_mtime()
+        if self._credentials is None or (
+            disk_mtime is not None and disk_mtime != self._token_mtime
+        ):
+            creds = self._load_token_from_disk()
+        else:
+            creds = self._credentials
 
         if not creds or not creds.valid:
             if creds and creds.expired and creds.refresh_token:
                 try:
                     creds.refresh(Request())
-                    self._credentials = creds
-                    # Save the refreshed token
-                    self.token_path.parent.mkdir(parents=True, exist_ok=True)
-                    with open(self.token_path, "w") as token_file:
-                        token_file.write(creds.to_json())
+                    self._save_token_to_disk(creds)
                 except Exception as refresh_error:
                     print(f"\n[!] Token refresh failed: {refresh_error}")
                     print("[*] Re-authentication is required.\n")
-                    creds = None
-            
+                    self._credentials = None
+                    self._token_mtime = None
+                    # Re-check disk once in case another process wrote a fresh token concurrently.
+                    latest_mtime = self._current_token_mtime()
+                    if latest_mtime is not None and latest_mtime != disk_mtime:
+                        creds = self._load_token_from_disk()
+                    else:
+                        creds = None
+
             if not creds or not creds.valid:
                 if not interactive:
+                    self._credentials = None
                     raise RuntimeError(
                         "Google authentication is unavailable without interactive authorization. "
                         "The stored credentials are missing, expired without a usable refresh token, "
@@ -90,7 +179,7 @@ class OAuthAuth(AuthStrategy):
                         f"OAuth credentials not found at {self.credentials_path}. "
                         "Download OAuth client credentials from Google Cloud Console."
                     )
- 
+
                 flow = InstalledAppFlow.from_client_secrets_file(
                     str(self.credentials_path), self.scopes
                 )
@@ -112,11 +201,7 @@ class OAuthAuth(AuthStrategy):
                         # A browser can be registered but unable to launch in SSH,
                         # container, or headless environments.
                         creds = _run_manual_oauth(self.credentials_path, self.scopes)
-                self._credentials = creds
-
-                self.token_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(self.token_path, "w") as token_file:
-                    token_file.write(creds.to_json())
+                self._save_token_to_disk(creds)
 
         return creds
 
@@ -146,7 +231,10 @@ def _run_manual_oauth(credentials_path: Path, scopes: list[str]):
         port = sock.getsockname()[1]
 
     flow.redirect_uri = f"http://localhost:{port}/"
-    authorization_url, expected_state = flow.authorization_url()
+    authorization_url, expected_state = flow.authorization_url(
+        access_type="offline",
+        prompt="consent",
+    )
     print(
         "\n[*] No runnable browser detected. Open this URL on a device with a browser:\n"
         f"{authorization_url}\n\n"
