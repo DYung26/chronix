@@ -67,8 +67,15 @@ export function TaskAgentComposer({
       setInterfaces(res.interfaces || []);
       if (enabledAgents.length > 0) {
         const first = enabledAgents[0];
+        const firstSupported =
+          first.supported_interface_ids && first.supported_interface_ids.length > 0
+            ? first.supported_interface_ids
+            : (res.interfaces || []).map((i) => i.interface_id);
         setAgentId((prev) => prev || first.agent_id);
-        setInterfaceId((prev) => prev || first.default_interface_id || res.interfaces?.[0]?.interface_id || "");
+        setInterfaceId((prev) => {
+          if (prev && firstSupported.includes(prev)) return prev;
+          return first.default_interface_id || firstSupported[0] || "";
+        });
       }
     } catch {
       setAvailable(false);
