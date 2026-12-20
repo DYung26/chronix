@@ -416,8 +416,12 @@ export function App() {
           </button>
         </div>
 
-        {/* Scrollable main canvas */}
-        <main className="flex-1 overflow-y-auto">
+        {/* Main canvas: fixed-viewport on desktop for views with independent pane scrolling */}
+        <main
+          className={`flex-1 min-h-0 overflow-y-auto ${
+            view !== "projects" ? "lg:overflow-hidden" : ""
+          }`}
+        >
           {view === "today" && (
             <TimelineView
               today={today}

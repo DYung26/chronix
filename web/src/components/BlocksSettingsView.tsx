@@ -188,8 +188,8 @@ export function BlocksSettingsView({
   const pausedCount = blocksData?.blocks.filter((b) => b.paused).length || 0;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 py-5 sm:px-7 sm:py-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-6 px-4 py-5 sm:px-7 sm:py-6 lg:h-full lg:overflow-hidden">
+      <header className="flex shrink-0 flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-serif-display text-3xl leading-none tracking-tight sm:text-[38px]">
             Rhythm &amp; Config
@@ -225,19 +225,23 @@ export function BlocksSettingsView({
         </div>
       </header>
 
-      {blocksData && <DayRhythmStrip blocksData={blocksData} />}
+      {blocksData && (
+        <div className="shrink-0">
+          <DayRhythmStrip blocksData={blocksData} />
+        </div>
+      )}
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-5 lg:min-h-0 lg:flex-1 lg:grid-cols-2 lg:overflow-hidden">
         {/* Recurring Blocks Control */}
         <section
-          className="rounded-2xl border p-5"
+          className="flex flex-col rounded-2xl border p-5 lg:h-full lg:min-h-0 lg:overflow-hidden"
           style={{
             backgroundColor: "var(--bg-surface)",
             borderColor: "var(--border-subtle)",
             boxShadow: "var(--shadow-card)",
           }}
         >
-          <div className="flex items-center justify-between">
+          <div className="flex shrink-0 items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold">Recurring Time Blocks</h2>
               <p className="mt-0.5 text-xs" style={{ color: "var(--ink-muted)" }}>
@@ -246,7 +250,7 @@ export function BlocksSettingsView({
             </div>
           </div>
 
-          <div className="mt-4 space-y-2">
+          <div className="mt-4 space-y-2 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-0.5">
             {!blocksData || blocksData.blocks.length === 0 ? (
               <p className="py-6 text-center text-xs" style={{ color: "var(--ink-muted)" }}>
                 No recurring blocks configured.
@@ -323,21 +327,21 @@ export function BlocksSettingsView({
 
         {/* Configuration Inspector */}
         <section
-          className="flex flex-col rounded-2xl border p-5"
+          className="flex flex-col rounded-2xl border p-5 lg:h-full lg:min-h-0 lg:overflow-hidden"
           style={{
             backgroundColor: "var(--bg-surface)",
             borderColor: "var(--border-subtle)",
             boxShadow: "var(--shadow-card)",
           }}
         >
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <FileCode2 className="h-4 w-4" style={{ color: "var(--primary)" }} />
             <h2 className="text-sm font-semibold">Configuration</h2>
           </div>
 
           {config && (
             <>
-              <div className="mt-3 grid grid-cols-2 gap-2.5 text-xs">
+              <div className="mt-3 grid shrink-0 grid-cols-2 gap-2.5 text-xs">
                 <div className="rounded-lg border p-2.5" style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-subtle)" }}>
                   <div className="text-[10px]" style={{ color: "var(--ink-muted)" }}>Timezone</div>
                   <div className="mt-0.5 font-mono-tabular font-semibold">{config.timezone}</div>
@@ -356,7 +360,7 @@ export function BlocksSettingsView({
 
               {config.raw_toml && (
                 <pre
-                  className="font-mono-tabular mt-4 max-h-72 flex-1 overflow-auto rounded-xl border p-3.5 text-[11px] leading-relaxed"
+                  className="font-mono-tabular mt-4 max-h-72 flex-1 overflow-auto rounded-xl border p-3.5 text-[11px] leading-relaxed lg:min-h-0 lg:max-h-none"
                   style={{
                     backgroundColor: "var(--bg-input)",
                     borderColor: "var(--border-subtle)",

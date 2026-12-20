@@ -137,9 +137,9 @@ export function BacklogView({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 sm:px-7 sm:py-6">
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 sm:px-7 sm:py-6 lg:h-full lg:overflow-hidden">
       {/* Header */}
-      <header className="flex flex-wrap items-end justify-between gap-4">
+      <header className="flex shrink-0 flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-serif-display text-3xl leading-none tracking-tight sm:text-[38px]">
             Backlog &amp; Queue
@@ -175,7 +175,7 @@ export function BacklogView({
 
       {/* Filter Instrument Bar */}
       <div
-        className="flex flex-wrap items-center gap-2.5 rounded-2xl border p-3"
+        className="flex shrink-0 flex-wrap items-center gap-2.5 rounded-2xl border p-3"
         style={{
           backgroundColor: "var(--bg-surface)",
           borderColor: "var(--border-subtle)",
@@ -319,7 +319,7 @@ export function BacklogView({
           </p>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-0.5">
           {grouped.map((g) => (
             <section
               key={g.label}

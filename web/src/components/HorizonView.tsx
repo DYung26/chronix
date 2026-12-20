@@ -37,8 +37,8 @@ export function HorizonView({ refreshKey, onSelectTask }: HorizonViewProps) {
   const tz = data?.timezone || "UTC";
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 sm:px-7 sm:py-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 sm:px-7 sm:py-6 lg:h-full lg:overflow-hidden">
+      <header className="flex shrink-0 flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-serif-display text-3xl leading-none tracking-tight sm:text-[38px]">
             Multi-Day Horizon
@@ -111,7 +111,7 @@ export function HorizonView({ refreshKey, onSelectTask }: HorizonViewProps) {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5">
+        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
           {data.days.map((day) => {
             const d = formatShortDate(day.date);
             const pTasks = day.primary.segments.filter(
@@ -133,7 +133,7 @@ export function HorizonView({ refreshKey, onSelectTask }: HorizonViewProps) {
             return (
               <div
                 key={day.date}
-                className="flex flex-col rounded-2xl border"
+                className="flex flex-col rounded-2xl border lg:max-h-[calc(100vh-12rem)] lg:min-h-[340px] lg:overflow-hidden"
                 style={{
                   backgroundColor: "var(--bg-surface)",
                   borderColor:
@@ -143,7 +143,7 @@ export function HorizonView({ refreshKey, onSelectTask }: HorizonViewProps) {
               >
                 {/* Day Header */}
                 <div
-                  className="border-b px-4 py-3"
+                  className="shrink-0 border-b px-4 py-3"
                   style={{ borderColor: "var(--border-subtle)" }}
                 >
                   <div className="flex items-baseline justify-between">
@@ -185,7 +185,7 @@ export function HorizonView({ refreshKey, onSelectTask }: HorizonViewProps) {
                 </div>
 
                 {/* Day Tasks */}
-                <div className="flex-1 space-y-2 p-3">
+                <div className="flex-1 space-y-2 p-3 lg:min-h-0 lg:overflow-y-auto">
                   {items.length === 0 ? (
                     <div className="py-10 text-center text-xs italic" style={{ color: "var(--ink-muted)" }}>
                       Clear schedule

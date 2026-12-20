@@ -142,7 +142,7 @@ function TrackColumn({
 
   return (
     <div
-      className="flex min-w-0 flex-1 flex-col rounded-2xl border"
+      className="flex min-w-0 flex-1 flex-col rounded-2xl border lg:h-full lg:min-h-0 lg:overflow-hidden"
       style={{
         backgroundColor: "var(--bg-surface)",
         borderColor: "var(--border-subtle)",
@@ -151,7 +151,7 @@ function TrackColumn({
     >
       {/* Column header */}
       <div
-        className="flex items-center justify-between gap-2 border-b px-4 py-3"
+        className="flex shrink-0 items-center justify-between gap-2 border-b px-4 py-3"
         style={{ borderColor: "var(--border-subtle)" }}
       >
         <div className="flex items-center gap-2.5 min-w-0">
@@ -184,7 +184,7 @@ function TrackColumn({
       </div>
 
       {/* Timeline body */}
-      <div className="flex-1 space-y-2 p-3">
+      <div className="flex-1 space-y-2 p-3 lg:min-h-0 lg:overflow-y-auto">
         {displaySegments.length === 0 ? (
           <div
             className="flex flex-col items-center justify-center rounded-xl border border-dashed py-14 text-center"
@@ -566,9 +566,9 @@ export function TimelineView({
   const pausedCount = blocks.filter((b) => b.paused).length;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 sm:px-7 sm:py-6">
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 px-4 py-5 sm:px-7 sm:py-6 lg:h-full lg:overflow-hidden">
       {/* Masthead */}
-      <header className="flex flex-wrap items-end justify-between gap-4">
+      <header className="flex shrink-0 flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="font-serif-display text-3xl leading-none tracking-tight sm:text-[42px]">
             {editorial.weekday}, {editorial.monthDay}
@@ -744,11 +744,7 @@ export function TimelineView({
                 Source sync needs attention
               </div>
               <p className="mt-0.5" style={{ color: "var(--ink-secondary)" }}>
-                {today.sync_warning} — If Google OAuth expired, run{" "}
-                <code className="font-mono-tabular rounded px-1 py-0.5" style={{ backgroundColor: "var(--bg-surface)" }}>
-                  chronix sync
-                </code>{" "}
-                in a terminal to re-authenticate, then click Sync.
+                {today.sync_warning} — Click Retry Sync to sign in with Google directly from the dashboard.
               </p>
             </div>
           </div>
@@ -817,9 +813,9 @@ export function TimelineView({
           />
         </div>
       ) : (
-        <div className="grid grid-cols-1 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_316px]">
+        <div className="grid grid-cols-1 gap-5 lg:min-h-0 lg:flex-1 lg:overflow-hidden xl:grid-cols-[minmax(0,1fr)_316px]">
           {/* Dual or Single Track Timeline */}
-          <div className={`grid gap-4 ${splitMode && secondary ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"}`}>
+          <div className={`grid gap-4 lg:h-full lg:min-h-0 lg:overflow-hidden ${splitMode && secondary ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"}`}>
             {primary && (
               <TrackColumn
                 title="Primary Track"
@@ -857,7 +853,7 @@ export function TimelineView({
           </div>
 
           {/* Right Companion Telemetry Deck */}
-          <aside className="flex flex-col gap-4">
+          <aside className="flex flex-col gap-4 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-0.5">
             {/* Day Capacity Dial */}
             {primary && (
               <section
