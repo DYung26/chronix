@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "chronix"
 version = "0.1.0"
-description = "Hybrid CLI tool for organizing daily tasks from multiple platforms"
+description = "Time-aware task scheduler with redesigned CLI, Web UI, and MCP/HTTP integrations"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
@@ -29,6 +29,10 @@ mcp = [
 chronix = "chronix.__main__:main"
 chronix-mcp = "chronix.mcp.server:main"
 chronix-api = "chronix.api.server:main"
+chronix-web = "chronix.api.server:main"
 
 [tool.setuptools.packages.find]
 include = ["chronix*"]
+
+[tool.setuptools.package-data]
+"chronix.web" = ["dist/*", "dist/**/*"]

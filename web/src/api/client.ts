@@ -1,0 +1,267 @@
+import type {
+  BlocksResponse,
+  ConfigResponse,
+  DeadlinePreviewItem,
+  ProjectInfo,
+  ScheduleResponse,
+  StatusResponse,
+  SyncConflict,
+  TaskDetail,
+  TaskItem,
+  TodayResponse,
+} from "../types";
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  payload: Record<string, unknown>;
+
+  constructor(status: number, code: string, message: string, payload: Record<string, unknown> = {}) {
+    super(message);
+    this.status = status;
+    this.code = code;
+    this.payload = payload;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    ...init,
+    headers: {
+      Accept: "application/json",
+      ...(init?.body ? { "Content-Type": "application/json" } : {}),
+      ...(init?.headers ?? {}),
+    },
+  });
+
+  const data = await res.json().catch(() => ({ ok: false, error: "parse_error", message: res.statusText }));
+
+  if (!res.ok || data.ok === false) {
+    throw new ApiError(
+      res.status,
+      String(data.error || "request_failed"),
+      String(data.message || data.error || res.statusText),
+      data
+    );
+  }
+  return data as T;
+}
+
+export const api = {
+  getStatus: () => request<StatusResponse>("/api/v1/status"),
+
+  sync: (projects?: string[]) =>
+    request<{
+      ok: boolean;
+      synced_projects: number;
+      total_tasks: number;
+      incomplete_tasks: number;
+      completed_tasks: number;
+      failures: Array<{ project_name: string; reason: string }>;
+      last_sync: string;
+    }>("/api/v1/sync", {
+      method: "POST",
+      body: JSON.stringify(projects && projects.length > 0 ? { projects } : {}),
+    }),
+
+  getToday: (opts?: { time?: string | null; split?: boolean }) => {
+    const params = new URLSearchParams();
+    if (opts?.time) params.set("time", opts.time);
+    if (opts?.split !== undefined) params.set("split", String(opts.split));
+    const q = params.toString();
+    return request<TodayResponse>(`/api/v1/today${q ? `?${q}` : ""}`);
+  },
+
+  getSchedule: (opts?: { days?: number; fromDay?: number; count?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.days) params.set("days", String(opts.days));
+    if (opts?.fromDay) params.set("from_day", String(opts.fromDay));
+    if (opts?.count) params.set("count", String(opts.count));
+    const q = params.toString();
+    return request<ScheduleResponse>(`/api/v1/schedule${q ? `?${q}` : ""}`);
+  },
+
+  listTasks: (opts?: {
+    project?: string;
+    status?: string;
+    track?: string;
+    mode?: string;
+    q?: string;
+  }) => {
+    const params = new URLSearchParams();
+    if (opts?.project) params.set("project", opts.project);
+    if (opts?.status) params.set("status", opts.status);
+    if (opts?.track && opts.track !== "all") params.set("track", opts.track);
+    if (opts?.mode && opts.mode !== "all") params.set("mode", opts.mode);
+    if (opts?.q) params.set("q", opts.q);
+    const q = params.toString();
+    return request<{
+      ok: boolean;
+      total: number;
+      queue_length: number;
+      tasks: TaskItem[];
+      sync_conflicts: SyncConflict[];
+    }>(`/api/v1/tasks${q ? `?${q}` : ""}`);
+  },
+
+  getTask: (taskId: string) =>
+    request<{ ok: boolean; task: TaskDetail }>(`/api/v1/tasks/${encodeURIComponent(taskId)}`),
+
+  createTask: (payload: {
+    title: string;
+    duration: string;
+    project?: string;
+    tab?: string;
+    description?: string;
+    external_deadline?: string;
+    user_deadline?: string;
+    mode?: string;
+    track?: string;
+    ref?: string;
+    depends?: string;
+  }) =>
+    request<{ ok: boolean; task_id: string; title: string; project_name: string }>("/api/v1/tasks", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateTask: (
+    taskId: string,
+    payload: {
+      title?: string;
+      duration?: string;
+      description?: string;
+      external_deadline?: string;
+      user_deadline?: string;
+      mode?: string;
+      track?: string;
+      ref?: string;
+      depends?: string;
+    }
+  ) =>
+    request<{ ok: boolean; task_id: string }>(`/api/v1/tasks/${encodeURIComponent(taskId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTask: (taskId: string) =>
+    request<{ ok: boolean; task_id: string }>(`/api/v1/tasks/${encodeURIComponent(taskId)}`, {
+      method: "DELETE",
+    }),
+
+  markDone: (taskId: string) =>
+    request<{ ok: boolean; task_id: string; warning?: string }>(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/done`,
+      { method: "POST", body: "{}" }
+    ),
+
+  markUndone: (taskId: string) =>
+    request<{ ok: boolean; task_id: string }>(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/undone`,
+      { method: "POST", body: "{}" }
+    ),
+
+  resumeTask: (taskId: string) =>
+    request<{ ok: boolean; task_id: string }>(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/resume`,
+      { method: "POST", body: "{}" }
+    ),
+
+  pauseTask: (taskId: string) =>
+    request<{ ok: boolean; task_id: string; session_duration?: string }>(
+      `/api/v1/tasks/${encodeURIComponent(taskId)}/pause`,
+      { method: "POST", body: "{}" }
+    ),
+
+  listProjects: () =>
+    request<{ ok: boolean; projects: ProjectInfo[]; sync_conflicts: SyncConflict[] }>(
+      "/api/v1/projects"
+    ),
+
+  listProjectTabs: (projectName: string) =>
+    request<{
+      ok: boolean;
+      tabs: Array<{
+        title: string | null;
+        tab_id: string;
+        has_task_section: boolean;
+        excluded_from_auto_select: boolean;
+      }>;
+    }>(`/api/v1/projects/${encodeURIComponent(projectName)}/tabs`),
+
+  listBlocks: () => request<BlocksResponse>("/api/v1/blocks"),
+
+  pauseBlock: (target: string) =>
+    request<{ ok: boolean; paused: string }>("/api/v1/blocks/pause", {
+      method: "POST",
+      body: JSON.stringify({ target }),
+    }),
+
+  resumeBlock: (target: string) =>
+    request<{ ok: boolean }>("/api/v1/blocks/resume", {
+      method: "POST",
+      body: JSON.stringify({ target }),
+    }),
+
+  previewDeadlines: (scope: "all" | "project" | "task" = "all", target?: string) => {
+    const params = new URLSearchParams({ scope });
+    if (target) params.set("target", target);
+    return request<{ ok: boolean; preview: DeadlinePreviewItem[] }>(
+      `/api/v1/deadlines/preview?${params.toString()}`
+    );
+  },
+
+  applyDeadlines: (scope: "all" | "project" | "task" = "all", target?: string) =>
+    request<{ ok: boolean; updated: number; message?: string }>("/api/v1/deadlines/apply", {
+      method: "POST",
+      body: JSON.stringify({ scope, target }),
+    }),
+
+  syncCalendar: (opts?: { time?: string | null; force?: boolean; split?: boolean }) =>
+    request<{
+      ok: boolean;
+      primary: { created: number; updated: number; deleted: number; conflicts: number };
+      secondary: { created: number; updated: number; deleted: number; conflicts: number } | null;
+    }>("/api/v1/calendar/sync", {
+      method: "POST",
+      body: JSON.stringify({
+        time: opts?.time || null,
+        force: Boolean(opts?.force),
+        split: opts?.split ?? true,
+      }),
+    }),
+
+  getConfig: () => request<ConfigResponse>("/api/v1/config"),
+
+  reloadConfig: () =>
+    request<{ ok: boolean; path: string }>("/api/v1/config/reload", {
+      method: "POST",
+      body: "{}",
+    }),
+
+  getGoogleAuthStatus: () =>
+    request<{
+      ok: boolean;
+      authenticated: boolean;
+      needs_reauth: boolean;
+      credentials_configured: boolean;
+      message?: string;
+    }>("/api/v1/auth/google/status"),
+
+  startGoogleAuth: () =>
+    request<{
+      ok: boolean;
+      auth_url: string;
+      state: string;
+      redirect_uri: string;
+    }>("/api/v1/auth/google/start", {
+      method: "POST",
+      body: "{}",
+    }),
+
+  completeGoogleAuth: (state: string, callbackUrl: string) =>
+    request<{ ok: boolean; authenticated: boolean }>("/api/v1/auth/google/complete", {
+      method: "POST",
+      body: JSON.stringify({ state, callback_url: callbackUrl }),
+    }),
+};

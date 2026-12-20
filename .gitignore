@@ -162,3 +162,10 @@ scripts/
 
 # Playwright CLI artifacts
 .playwright-cli/
+
+# Web UI dependencies (keep built SPA bundle in chronix/web/dist)
+web/node_modules/
+web/tsconfig.tsbuildinfo
+.pnpm-store/
+!chronix/web/dist/
+!chronix/web/dist/**
