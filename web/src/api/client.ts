@@ -2,6 +2,10 @@ import type {
   BlocksResponse,
   ConfigResponse,
   DeadlinePreviewItem,
+  GraphNode,
+  GraphNodeStatus,
+  GraphResponse,
+  GraphRevision,
   ProjectInfo,
   ScheduleResponse,
   StatusResponse,
@@ -263,5 +267,64 @@ export const api = {
     request<{ ok: boolean; authenticated: boolean }>("/api/v1/auth/google/complete", {
       method: "POST",
       body: JSON.stringify({ state, callback_url: callbackUrl }),
+    }),
+
+  getGraph: (opts?: { project?: string; rootId?: string }) => {
+    const params = new URLSearchParams();
+    if (opts?.project) params.set("project", opts.project);
+    if (opts?.rootId) params.set("root_id", opts.rootId);
+    const q = params.toString();
+    return request<GraphResponse>(`/api/graph${q ? `?${q}` : ""}`);
+  },
+
+  getReadyGraphNodes: (project?: string) => {
+    const params = new URLSearchParams();
+    if (project) params.set("project", project);
+    const q = params.toString();
+    return request<{ ok: boolean; count: number; nodes: GraphNode[] }>(
+      `/api/graph/ready${q ? `?${q}` : ""}`
+    );
+  },
+
+  getGraphHistory: (nodeId: string) =>
+    request<{ ok: boolean; node: GraphNode; revisions: GraphRevision[] }>(
+      `/api/graph/${encodeURIComponent(nodeId)}/history`
+    ),
+
+  createGraphNode: (payload: {
+    title: string;
+    project?: string;
+    parent_id?: string | null;
+    discovered_from?: string | null;
+    depends_on?: string[];
+    root_task_id?: string | null;
+    plan?: string;
+    status?: GraphNodeStatus;
+    assignee?: string | null;
+    actor?: string;
+    reason?: string;
+  }) =>
+    request<{ ok: boolean; node: GraphNode }>("/api/graph/nodes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateGraphNode: (
+    nodeId: string,
+    payload: {
+      title?: string;
+      plan?: string;
+      status?: GraphNodeStatus;
+      parent_id?: string | null;
+      assignee?: string | null;
+      project?: string;
+      root_task_id?: string | null;
+      reason?: string;
+      actor?: string;
+    }
+  ) =>
+    request<{ ok: boolean; node: GraphNode }>(`/api/graph/nodes/${encodeURIComponent(nodeId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
     }),
 };

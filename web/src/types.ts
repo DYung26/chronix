@@ -2,7 +2,72 @@ export type ExecutionMode = "atomic" | "flex" | "contiguous_preferred";
 export type ExecutionTrack = "auto" | "primary" | "secondary";
 export type ResolvedTrack = "primary" | "secondary";
 export type UrgencyTier = "hard" | "soft" | "computed" | "ageing" | "completed";
-export type NavView = "today" | "horizon" | "backlog" | "projects" | "blocks";
+export type NavView = "today" | "horizon" | "backlog" | "projects" | "blocks" | "graph";
+
+export type GraphNodeStatus =
+  | "pending"
+  | "in_progress"
+  | "blocked"
+  | "done"
+  | "cancelled"
+  | "superseded";
+
+export type GraphEdgeKind = "depends_on" | "blocks" | "discovered_from" | "supersedes";
+
+export interface GraphNode {
+  id: string;
+  project: string;
+  root_task_id: string | null;
+  parent_id: string | null;
+  discovered_from: string | null;
+  title: string;
+  plan: string;
+  status: GraphNodeStatus;
+  assignee: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  done_count?: number;
+  total_count?: number;
+  percent_complete?: number;
+  child_count?: number;
+}
+
+export interface GraphEdge {
+  from_id: string;
+  to_id: string;
+  kind: GraphEdgeKind;
+  created_at: string;
+}
+
+export interface GraphSummary {
+  total: number;
+  pending: number;
+  in_progress: number;
+  blocked: number;
+  done: number;
+  cancelled: number;
+  superseded: number;
+  percent_complete: number;
+}
+
+export interface GraphResponse {
+  ok: boolean;
+  nodes: GraphNode[];
+  edges: GraphEdge[];
+  summary: GraphSummary;
+}
+
+export interface GraphRevision {
+  id: number;
+  node_id: string;
+  version: number;
+  changed_at: string;
+  actor: string;
+  reason: string;
+  changes: Record<string, { old: unknown; new: unknown }>;
+  snapshot: Record<string, unknown>;
+}
 
 export interface WorkSessionItem {
   start: string;

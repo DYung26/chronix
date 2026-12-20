@@ -16,6 +16,7 @@ import { HorizonView } from "./components/HorizonView";
 import { BacklogView } from "./components/BacklogView";
 import { ProjectsView } from "./components/ProjectsView";
 import { BlocksSettingsView } from "./components/BlocksSettingsView";
+import { TaskGraphView } from "./components/TaskGraphView";
 import { TaskInspectorDrawer } from "./components/TaskInspectorDrawer";
 import { TaskFormModal } from "./components/TaskFormModal";
 import { CommandPalette } from "./components/CommandPalette";
@@ -29,13 +30,21 @@ const VIEW_KEYS: Record<string, NavView> = {
   "3": "backlog",
   "4": "projects",
   "5": "blocks",
+  "6": "graph",
 };
 
 export function App() {
   const [view, setView] = useState<NavView>(() => {
     const params = new URLSearchParams(window.location.search);
     const v = params.get("view");
-    if (v === "today" || v === "horizon" || v === "backlog" || v === "projects" || v === "blocks") {
+    if (
+      v === "today" ||
+      v === "horizon" ||
+      v === "backlog" ||
+      v === "projects" ||
+      v === "blocks" ||
+      v === "graph"
+    ) {
       return v;
     }
     return "today";
@@ -486,6 +495,14 @@ export function App() {
               onResumeAll={handleResumeAllBlocks}
               onToast={pushToast}
               onConfigReloaded={bumpRefresh}
+            />
+          )}
+
+          {view === "graph" && (
+            <TaskGraphView
+              projects={projects}
+              refreshKey={refreshKey}
+              onToast={pushToast}
             />
           )}
         </main>

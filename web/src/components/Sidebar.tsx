@@ -2,6 +2,7 @@ import {
   CalendarClock,
   Command,
   FolderKanban,
+  GitBranch,
   Layers,
   Moon,
   Plus,
@@ -43,6 +44,7 @@ const NAV_ITEMS: Array<{
   { id: "backlog", label: "Backlog", shortcut: "3", icon: Layers },
   { id: "projects", label: "Projects", shortcut: "4", icon: FolderKanban },
   { id: "blocks", label: "Rhythm & Config", shortcut: "5", icon: SlidersHorizontal },
+  { id: "graph", label: "Task Graph", shortcut: "6", icon: GitBranch },
 ];
 
 export function Sidebar({
