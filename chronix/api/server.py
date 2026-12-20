@@ -146,47 +146,101 @@ def make_handler(
                 )
                 return
 
+            # Resolve requested static file strictly within ui_dir (prevents traversal)
             clean_rel = req_path.lstrip("/")
             if not clean_rel:
                 clean_rel = "index.html"
-
-            candidate = (ui_dir / clean_rel).resolve()
-            # Prevent path traversal outside ui_dir
-            if not str(candidate).startswith(str(ui_dir)):
+            if "\x00" in clean_rel or "\\" in clean_rel:
                 self._send_json(403, {"ok": False, "error": "forbidden"})
                 return
 
-            if not candidate.is_file():
-                # SPA fallback for client-side routes (only when not requesting a specific missing file extension)
-                if "." not in Path(clean_rel).name:
-                    candidate = ui_dir / "index.html"
-                else:
+            rel_parts = [p for p in clean_rel.split("/") if p]
+            if any(p in (".", "..") for p in rel_parts):
+                self._send_json(403, {"ok": False, "error": "forbidden"})
+                return
+
+            # Build an index of real files inside ui_dir so we never pass raw user paths to open/stat
+            ui_files: dict[str, Path] = {}
+            for root_dir, _dirs, filenames in os.walk(ui_dir):
+                for fname in filenames:
+                    fpath = (Path(root_dir) / fname).resolve()
+                    try:
+                        rel_key = fpath.relative_to(ui_dir).as_posix()
+                    except ValueError:
+                        continue
+                    ui_files[rel_key] = fpath
+
+            rel_key = "/".join(rel_parts) if rel_parts else "index.html"
+            candidate = ui_files.get(rel_key)
+            if candidate is None:
+                # SPA fallback for client-side routes (only when not requesting a specific file extension)
+                if "." not in Path(rel_key).name:
+                    candidate = ui_files.get("index.html")
+                if candidate is None:
                     self._send_json(404, {"ok": False, "error": "not found"})
                     return
 
-            if not candidate.is_file():
-                self._send_json(404, {"ok": False, "error": "not found"})
-                return
-
             data = candidate.read_bytes()
-            mime, _ = mimetypes.guess_type(str(candidate))
-            content_type = mime or "application/octet-stream"
-            if content_type.startswith("text/") or content_type in (
-                "application/javascript",
-                "application/json",
-                "image/svg+xml",
-            ):
-                content_type = f"{content_type}; charset=utf-8"
+            ext_mime_map = {
+                ".html": "text/html; charset=utf-8",
+                ".js": "application/javascript; charset=utf-8",
+                ".mjs": "application/javascript; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".json": "application/json; charset=utf-8",
+                ".svg": "image/svg+xml; charset=utf-8",
+                ".png": "image/png",
+                ".ico": "image/x-icon",
+                ".woff2": "font/woff2",
+                ".woff": "font/woff",
+                ".txt": "text/plain; charset=utf-8",
+            }
+            content_type = ext_mime_map.get(candidate.suffix.lower(), "application/octet-stream")
 
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
-            if clean_rel.startswith("assets/"):
+            if rel_key.startswith("assets/"):
                 self.send_header("Cache-Control", "public, max-age=31536000, immutable")
             else:
                 self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(data)
+
+        def _is_trusted_origin(self, origin: str) -> bool:
+            if origin in ALLOWED_ORIGINS:
+                return True
+            host = (self.headers.get("Host") or "").strip().lower()
+            if not host:
+                return False
+            parsed_origin = urlsplit(origin)
+            if parsed_origin.scheme not in ("http", "https"):
+                return False
+            return parsed_origin.netloc.lower() == host
+
+        def _check_mutation_csrf(self, *, require_json_if_body: bool = True) -> bool:
+            origin = self.headers.get("Origin")
+            if origin is not None and not self._is_trusted_origin(origin):
+                self._send_json(403, {"ok": False, "error": "forbidden", "message": "Untrusted Origin"})
+                return False
+            if require_json_if_body:
+                length_header = self.headers.get("Content-Length")
+                try:
+                    length = int(length_header) if length_header else 0
+                except ValueError:
+                    length = 0
+                if length > 0:
+                    ct = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                    if ct != "application/json":
+                        self._send_json(
+                            415,
+                            {
+                                "ok": False,
+                                "error": "unsupported_media_type",
+                                "message": "Content-Type must be application/json",
+                            },
+                        )
+                        return False
+            return True
 
         def do_OPTIONS(self) -> None:
             origin = self.headers.get("Origin")
@@ -392,6 +446,8 @@ def make_handler(
                 self._send_json(500, {"ok": False, "error": "internal_error", "message": str(e)})
 
         def do_POST(self) -> None:
+            if not self._check_mutation_csrf(require_json_if_body=True):
+                return
             path = urlsplit(self.path).path
             body, err = self._read_json_body()
             if err is not None or body is None:
@@ -524,6 +580,8 @@ def make_handler(
                 self._send_json(500, {"ok": False, "error": "internal_error", "message": str(e)})
 
         def do_PATCH(self) -> None:
+            if not self._check_mutation_csrf(require_json_if_body=True):
+                return
             path = urlsplit(self.path).path
             body, err = self._read_json_body()
             if err is not None or body is None:
@@ -570,37 +628,12 @@ def make_handler(
                 self._send_json(500, {"ok": False, "error": "internal_error", "message": str(e)})
 
         def do_DELETE(self) -> None:
+            if not self._check_mutation_csrf(require_json_if_body=False):
+                return
             parsed = urlsplit(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
             try:
-                if path.startswith("/api/graph/nodes/"):
-                    node_id = unquote(path[len("/api/graph/nodes/") :]).strip("/")
-                    if not node_id or "/" in node_id:
-                        self._send_json(404, {"ok": False, "error": "not found"})
-                        return
-                    try:
-                        node = _get_graph_store().update_node(
-                            node_id,
-                            title=body["title"] if "title" in body else _UNSET,
-                            plan=body["plan"] if "plan" in body else _UNSET,
-                            status=body["status"] if "status" in body else _UNSET,
-                            parent_id=body["parent_id"] if "parent_id" in body else _UNSET,
-                            assignee=body["assignee"] if "assignee" in body else _UNSET,
-                            project=body["project"] if "project" in body else _UNSET,
-                            root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
-                            reason=body.get("reason") or "",
-                            actor=body.get("actor") or "user",
-                        )
-                        self._send_json(200, {"ok": True, "node": node}, methods="GET, POST, PATCH, OPTIONS")
-                    except NodeNotFoundError as exc:
-                        self._send_json(404, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
-                    except CycleError as exc:
-                        self._send_json(409, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
-                    except (InvalidValueError, GraphError) as exc:
-                        self._send_json(400, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
-                    return
-
                 if path.startswith("/api/v1/tasks/"):
                     parts = [unquote(p) for p in path[len("/api/v1/tasks/") :].split("/") if p]
                     if len(parts) == 1:

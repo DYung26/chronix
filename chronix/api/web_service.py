@@ -647,7 +647,18 @@ class WebAppService:
                 return {"ok": False, "error": "validation_error", "message": f"Invalid status '{status}'"}
 
             if project:
-                filtered = [t for t in filtered if (t.project or "").lower() == project.lower()]
+                target_proj = project.strip().lower()
+                # Match against both configured project_id and display project_name
+                matching_names = {target_proj}
+                for p in _context.projects:
+                    pid = (p.project_context.project_id or "").lower()
+                    pname = (p.project_context.project_name or "").lower()
+                    if pid == target_proj or pname == target_proj:
+                        if pid:
+                            matching_names.add(pid)
+                        if pname:
+                            matching_names.add(pname)
+                filtered = [t for t in filtered if (t.project or "").lower() in matching_names]
             if track and track != "all":
                 filtered = [t for t in filtered if resolve_track(t) == track]
             if mode and mode != "all":
@@ -998,24 +1009,46 @@ class WebAppService:
                         force=force,
                         track="secondary",
                     )
+                def _serialize_cal_result(res):
+                    return {
+                        "created": getattr(res, "created_count", 0),
+                        "updated": getattr(res, "updated_count", 0),
+                        "deleted": getattr(res, "deleted_count", 0),
+                        "conflicts": len(getattr(res, "conflicts", []) or []),
+                    }
+
+                errors: list[str] = []
+                for track_name, res in (("primary", primary_result), ("secondary", secondary_result)):
+                    if res is not None and not getattr(res, "success", True):
+                        err_msg = getattr(res, "error_message", None)
+                        if err_msg:
+                            errors.append(f"{track_name}: {err_msg}")
+                        elif getattr(res, "conflicts", None):
+                            errors.append(f"{track_name}: {len(res.conflicts)} calendar conflict(s) detected")
+                        else:
+                            errors.append(f"{track_name}: calendar sync failed")
+
+                if errors:
+                    combined = "; ".join(errors)
+                    lower = combined.lower()
+                    is_auth = (
+                        "interactive authorization" in lower
+                        or "re-authenticate" in lower
+                        or "invalid_grant" in lower
+                        or "authentication" in lower
+                    )
+                    return {
+                        "ok": False,
+                        "error": "auth_error" if is_auth else "command_error",
+                        "message": combined,
+                        "primary": _serialize_cal_result(primary_result),
+                        "secondary": _serialize_cal_result(secondary_result) if secondary_result is not None else None,
+                    }
+
                 return {
                     "ok": True,
-                    "primary": {
-                        "created": getattr(primary_result, "created", 0),
-                        "updated": getattr(primary_result, "updated", 0),
-                        "deleted": getattr(primary_result, "deleted", 0),
-                        "conflicts": len(getattr(primary_result, "conflicts", []) or []),
-                    },
-                    "secondary": (
-                        {
-                            "created": getattr(secondary_result, "created", 0),
-                            "updated": getattr(secondary_result, "updated", 0),
-                            "deleted": getattr(secondary_result, "deleted", 0),
-                            "conflicts": len(getattr(secondary_result, "conflicts", []) or []),
-                        }
-                        if secondary_result is not None
-                        else None
-                    ),
+                    "primary": _serialize_cal_result(primary_result),
+                    "secondary": _serialize_cal_result(secondary_result) if secondary_result is not None else None,
                 }
             except Exception as e:
                 msg = str(e)

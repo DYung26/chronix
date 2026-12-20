@@ -3833,7 +3833,17 @@ def tasks_command(args: list[str]) -> int:
     elif status == "complete":
         filtered = [t for t in filtered if t.completed]
     if project_filter:
-        filtered = [t for t in filtered if (t.project or "").lower() == project_filter.lower()]
+        target_proj = project_filter.strip().lower()
+        matching_names = {target_proj}
+        for p in _context.projects:
+            pid = (p.project_context.project_id or "").lower()
+            pname = (p.project_context.project_name or "").lower()
+            if pid == target_proj or pname == target_proj:
+                if pid:
+                    matching_names.add(pid)
+                if pname:
+                    matching_names.add(pname)
+        filtered = [t for t in filtered if (t.project or "").lower() in matching_names]
     if track_filter:
         filtered = [t for t in filtered if resolve_track(t) == track_filter]
     if mode_filter:

@@ -81,6 +81,7 @@ export function TaskInspectorDrawer({
       return;
     }
     let active = true;
+    setTask((prev) => (prev && prev.id === taskId ? prev : null));
     setLoading(true);
     setConfirmDelete(false);
     api
@@ -136,11 +137,15 @@ export function TaskInspectorDrawer({
       if (description !== (task.description || "")) {
         payload.description = description.trim() === "" ? "-" : description;
       }
+      const toOffsetISO = (localVal: string): string => {
+        const d = new Date(localVal);
+        return Number.isNaN(d.getTime()) ? localVal : d.toISOString();
+      };
       if (externalDeadline !== toLocalInputValue(task.deadline_external)) {
-        payload.external_deadline = externalDeadline ? externalDeadline : "-";
+        payload.external_deadline = externalDeadline ? toOffsetISO(externalDeadline) : "-";
       }
       if (userDeadline !== toLocalInputValue(task.deadline_user)) {
-        payload.user_deadline = userDeadline ? userDeadline : "-";
+        payload.user_deadline = userDeadline ? toOffsetISO(userDeadline) : "-";
       }
       if (mode !== task.execution_mode) payload.mode = mode;
       if (track !== task.track) payload.track = track;
@@ -242,7 +247,7 @@ export function TaskInspectorDrawer({
 
         {/* Scrollable body */}
         <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-          {loading && !task ? (
+          {loading && (!task || task.id !== taskId) ? (
             <div className="space-y-3 py-6">
               <div className="h-7 w-3/4 animate-pulse rounded-lg" style={{ backgroundColor: "var(--bg-elevated)" }} />
               <div className="h-24 animate-pulse rounded-xl" style={{ backgroundColor: "var(--bg-elevated)" }} />
