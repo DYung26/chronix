@@ -55,8 +55,11 @@ action = req.get("action")
 payload = req.get("payload") or {}
 
 try:
-    from maestro.delegation import runtime, device_selection
+    from maestro.delegation.runtime import AgentRuntimeService
+    from maestro.delegation.device_selection import DeviceSelectionService
     from maestro.delegation.contracts import TaskEnvelope
+    runtime = AgentRuntimeService()
+    device_selection = DeviceSelectionService(local_device_id=runtime.get_runtime_device().device_id)
 except Exception as exc:
     print(json.dumps({"ok": False, "available": False, "error": "maestro_import_error", "message": str(exc)}))
     sys.exit(0)
