@@ -240,3 +240,46 @@ def delegate_chronix_task(
         },
         timeout=30,
     )
+
+
+def create_chronix_task_via_agent(
+    *,
+    prompt: str,
+    agent_id: str,
+    project: Optional[str] = None,
+    interface_id: Optional[str] = None,
+    workspace_path: Optional[str] = None,
+) -> dict[str, Any]:
+    """Dispatch a natural-language task creation request to a Maestro agent."""
+    project_hint = f"Target Chronix project: {project}\n" if project else ""
+    full_prompt = (
+        f"Create a new Chronix task from the user's request below.\n"
+        f"{project_hint}"
+        f"User request:\n{prompt.strip()}\n\n"
+        f"Instructions:\n"
+        f"- Use Chronix MCP (`add_task`) or CLI (`chronix add`) to create a well-structured top-level task with a clear title, realistic duration estimate, stable `ref`, and concise description.\n"
+        f"- If the request naturally breaks into multiple sub-steps, attach them as Chronix Task Graph subtasks (`graph_add_node` / `chronix graph add`) under the newly created task rather than creating multiple top-level tasks.\n"
+        f"- Report the created task's title, ref, ID, and project clearly."
+    )
+    envelope: dict[str, Any] = {
+        "role": "specialist",
+        "objective": f"Create Chronix task{f' in {project}' if project else ''}: {prompt.strip()[:80]}",
+        "instructions": full_prompt,
+        "metadata": {
+            "source": "chronix-dashboard",
+            "mode": "create_task",
+            "chronix_project": project or "",
+        },
+    }
+    if interface_id:
+        envelope["interface_id"] = interface_id
+
+    return _run_maestro_bridge(
+        "spawn",
+        {
+            "agent_id": agent_id,
+            "task": envelope,
+            "workspace_path": workspace_path,
+        },
+        timeout=30,
+    )

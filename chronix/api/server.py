@@ -380,6 +380,11 @@ def make_handler(
                     self._send_json(_status_for_result(res), res)
                     return
 
+                if path == "/api/v1/tasks/pause-all":
+                    res = service.pause_all_tasks()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
                 if path == "/api/v1/tasks":
                     res = service.list_tasks(
                         project=(qs.get("project") or [None])[0] or None,
@@ -511,6 +516,11 @@ def make_handler(
                     self._send_json(_status_for_result(res), res)
                     return
 
+                if path == "/api/v1/tasks/pause-all":
+                    res = service.pause_all_tasks()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
                 if path == "/api/v1/tasks":
                     res = service.create_task(body)
                     self._send_json(_status_for_result(res, default_ok=201), res)
@@ -588,6 +598,34 @@ def make_handler(
                     callback_url = str(body.get("callback_url") or "").strip()
                     res = service.complete_google_auth(state=state, callback_url=callback_url)
                     self._send_json(_status_for_result(res), res)
+                    return
+
+                if path == "/api/v1/agents/create-task":
+                    from chronix.api.agent_bridge import create_chronix_task_via_agent
+
+                    prompt = str(body.get("prompt") or "").strip()
+                    agent_id = str(body.get("agent_id") or "").strip()
+                    project = str(body.get("project") or "").strip() or None
+                    interface_id = str(body.get("interface_id") or "").strip() or None
+                    workspace_path = str(body.get("workspace_path") or "").strip() or None
+                    if not prompt or not agent_id:
+                        self._send_json(
+                            400,
+                            {
+                                "ok": False,
+                                "error": "validation_error",
+                                "message": "prompt and agent_id are required.",
+                            },
+                        )
+                        return
+                    res = create_chronix_task_via_agent(
+                        prompt=prompt,
+                        agent_id=agent_id,
+                        project=project,
+                        interface_id=interface_id,
+                        workspace_path=workspace_path,
+                    )
+                    self._send_json(_status_for_result(res, default_ok=201), res)
                     return
 
                 if path in ("/api/v1/agents/delegate", "/api/v1/agents/compose"):

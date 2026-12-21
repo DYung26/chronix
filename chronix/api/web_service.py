@@ -816,6 +816,23 @@ class WebAppService:
         with self._lock:
             return tools_write.pause_task(task_id=task_id, source_token=source_token)
 
+    def pause_all_tasks(self) -> dict[str, Any]:
+        with self._lock:
+            self._ensure_loaded()
+            if not _context.projects:
+                return {"ok": True, "count": 0, "paused": [], "failed": []}
+            _, _, pool, _ = self._aggregate_all()
+            active = [t for t in pool if t.is_active and t.id]
+            paused: list[str] = []
+            failed: list[dict[str, str]] = []
+            for task in active:
+                res = tools_write.pause_task(task_id=task.id)
+                if res.get("ok"):
+                    paused.append(task.id)
+                else:
+                    failed.append({"task_id": task.id, "message": str(res.get("message") or res.get("error") or "pause failed")})
+            return {"ok": True, "count": len(paused), "paused": paused, "failed": failed}
+
     def resume_task(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
         with self._lock:
             return tools_write.resume_task(task_id=task_id, source_token=source_token)
