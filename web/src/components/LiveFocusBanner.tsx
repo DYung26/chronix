@@ -4,18 +4,22 @@ import { formatMinutes, formatStopwatch } from "../lib/format";
 
 interface LiveFocusBannerProps {
   task: TaskItem;
+  activeCount?: number;
   nowMs: number;
   busy: boolean;
   onPause: (id: string) => void;
+  onPauseAll?: () => void;
   onDone: (id: string) => void;
   onInspect: (id: string) => void;
 }
 
 export function LiveFocusBanner({
   task,
+  activeCount = 1,
   nowMs,
   busy,
   onPause,
+  onPauseAll,
   onDone,
   onInspect,
 }: LiveFocusBannerProps) {
@@ -121,6 +125,20 @@ export function LiveFocusBanner({
               <Pause className="h-3.5 w-3.5" />
               Pause
             </button>
+            {onPauseAll && activeCount > 1 && (
+              <button
+                onClick={onPauseAll}
+                disabled={busy}
+                className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50 cursor-pointer"
+                style={{
+                  borderColor: "var(--warn-border)",
+                  color: "var(--warn)",
+                }}
+              >
+                <Pause className="h-3.5 w-3.5" />
+                Pause All ({activeCount})
+              </button>
+            )}
             <button
               onClick={() => onDone(task.id)}
               disabled={busy}

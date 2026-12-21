@@ -111,7 +111,7 @@ export function HorizonView({ refreshKey, onSelectTask }: HorizonViewProps) {
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+        <div className="flex flex-nowrap gap-4 overflow-x-auto pb-2 lg:min-h-0 lg:flex-1 lg:overflow-y-hidden">
           {data.days.map((day) => {
             const d = formatShortDate(day.date);
             const pTasks = day.primary.segments.filter(
@@ -133,7 +133,7 @@ export function HorizonView({ refreshKey, onSelectTask }: HorizonViewProps) {
             return (
               <div
                 key={day.date}
-                className="flex flex-col rounded-2xl border lg:max-h-[calc(100vh-12rem)] lg:min-h-[340px] lg:overflow-hidden"
+                className="flex w-[285px] shrink-0 flex-col rounded-2xl border sm:w-[305px] lg:h-full lg:min-h-0 lg:overflow-hidden"
                 style={{
                   backgroundColor: "var(--bg-surface)",
                   borderColor:

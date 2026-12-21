@@ -177,6 +177,14 @@ export const api = {
       { method: "POST", body: "{}" }
     ),
 
+  pauseAllTasks: () =>
+    request<{
+      ok: boolean;
+      count: number;
+      paused: string[];
+      failed: Array<{ task_id: string; message: string }>;
+    }>("/api/v1/tasks/pause-all", { method: "POST", body: "{}" }),
+
   listProjects: () =>
     request<{ ok: boolean; projects: ProjectInfo[]; sync_conflicts: SyncConflict[] }>(
       "/api/v1/projects"
@@ -384,6 +392,26 @@ export const api = {
         interface_id?: string;
       };
     }>(payload.mode === "delegate" ? "/api/v1/agents/delegate" : "/api/v1/agents/compose", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  createTaskWithAgent: (payload: {
+    prompt: string;
+    agent_id: string;
+    project?: string;
+    interface_id?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      run?: {
+        run_id?: string;
+        id?: string;
+        status?: string;
+        agent_id?: string;
+        interface_id?: string;
+      };
+    }>("/api/v1/agents/create-task", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

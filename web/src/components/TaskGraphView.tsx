@@ -16,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api } from "../api/client";
+import { AutoResizeTextarea } from "./AutoResizeTextarea";
 import type {
   GraphEdge,
   GraphNode,
@@ -623,11 +624,12 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
                     <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
                       Title
                     </label>
-                    <input
-                      type="text"
+                    <AutoResizeTextarea
+                      minRows={1}
+                      preventNewlineOnEnter
                       value={editTitle}
                       onChange={(e) => setEditTitle(e.target.value)}
-                      className="mt-1 w-full rounded-lg border px-3 py-1.5 text-xs focus:outline-none"
+                      className="mt-1 w-full rounded-lg border px-3 py-1.5 text-xs leading-snug focus:outline-none"
                       style={{
                         backgroundColor: "var(--bg-input)",
                         borderColor: "var(--border-default)",
@@ -656,11 +658,11 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
                     <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
                       Plan / Scope Notes
                     </label>
-                    <textarea
-                      rows={3}
+                    <AutoResizeTextarea
+                      minRows={3}
                       value={editPlan}
                       onChange={(e) => setEditPlan(e.target.value)}
-                      className="mt-1 w-full rounded-lg border px-3 py-1.5 text-xs focus:outline-none"
+                      className="mt-1 w-full rounded-lg border px-3 py-1.5 text-xs leading-relaxed focus:outline-none"
                       style={{
                         backgroundColor: "var(--bg-input)",
                         borderColor: "var(--border-default)",
@@ -821,13 +823,14 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
                 <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
                   Title *
                 </label>
-                <input
-                  type="text"
+                <AutoResizeTextarea
+                  minRows={1}
+                  preventNewlineOnEnter
                   required
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="Describe the subtask or milestone…"
-                  className="mt-1 w-full rounded-lg border px-3 py-2 text-xs focus:outline-none"
+                  className="mt-1 w-full rounded-lg border px-3 py-2 text-xs leading-snug focus:outline-none"
                   style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                 />
               </div>
@@ -894,11 +897,11 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
                 <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
                   Plan / Acceptance Criteria
                 </label>
-                <textarea
-                  rows={3}
+                <AutoResizeTextarea
+                  minRows={3}
                   value={newPlan}
                   onChange={(e) => setNewPlan(e.target.value)}
-                  className="mt-1 w-full rounded-lg border px-3 py-1.5 text-xs focus:outline-none"
+                  className="mt-1 w-full rounded-lg border px-3 py-1.5 text-xs leading-relaxed focus:outline-none"
                   style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                 />
               </div>

@@ -21,7 +21,9 @@ import {
   formatTimeHM,
   toLocalInputValue,
 } from "../lib/format";
+import { AutoResizeTextarea } from "./AutoResizeTextarea";
 import { TaskAgentComposer } from "./TaskAgentComposer";
+import { TaskSubtaskPanel } from "./TaskSubtaskPanel";
 
 interface TaskInspectorDrawerProps {
   taskId: string | null;
@@ -388,11 +390,12 @@ export function TaskInspectorDrawer({
                     <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
                       Title
                     </label>
-                    <input
-                      type="text"
+                    <AutoResizeTextarea
+                      minRows={1}
+                      preventNewlineOnEnter
                       value={title}
                       onChange={(e) => setTitle(e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border px-3 py-2 text-sm font-medium focus:border-[var(--primary)] focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border px-3 py-2 text-sm font-medium leading-snug focus:border-[var(--primary)] focus:outline-none"
                       style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                     />
                   </div>
@@ -401,12 +404,12 @@ export function TaskInspectorDrawer({
                     <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
                       Description
                     </label>
-                    <textarea
+                    <AutoResizeTextarea
+                      minRows={3}
                       value={description}
                       onChange={(e) => setDescription(e.target.value)}
-                      rows={3}
                       placeholder="Add context, notes, or acceptance criteria…"
-                      className="mt-1.5 w-full resize-y rounded-lg border px-3 py-2 text-xs leading-relaxed focus:border-[var(--primary)] focus:outline-none"
+                      className="mt-1.5 w-full rounded-lg border px-3 py-2 text-xs leading-relaxed focus:border-[var(--primary)] focus:outline-none"
                       style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                     />
                   </div>
@@ -564,6 +567,13 @@ export function TaskInspectorDrawer({
                     </div>
                   </div>
                 </div>
+
+                {/* Task Graph Subtask Hierarchy */}
+                <TaskSubtaskPanel
+                  taskId={task.id}
+                  project={task.project}
+                  onToast={onToast}
+                />
 
                 {/* Maestro Agent Delegation & Inline Task Composer */}
                 <TaskAgentComposer

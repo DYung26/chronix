@@ -1,7 +1,8 @@
-import { useState } from "react";
-import { Plus, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Bot, Plus, Sparkles, X } from "lucide-react";
 import { api } from "../api/client";
 import type { ExecutionMode, ExecutionTrack, ProjectInfo } from "../types";
+import { AutoResizeTextarea } from "./AutoResizeTextarea";
 
 interface TaskFormModalProps {
   open: boolean;
@@ -33,9 +34,77 @@ export function TaskFormModal({
   const [tab, setTab] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
+  // AI Composer mode state
+  const [createMode, setCreateMode] = useState<"manual" | "ai">("manual");
+  const [aiPrompt, setAiPrompt] = useState("");
+  const [aiAvailable, setAiAvailable] = useState<boolean | null>(null);
+  const [aiAgents, setAiAgents] = useState<
+    Array<{
+      agent_id: string;
+      name?: string;
+      default_interface_id?: string;
+      supported_interface_ids?: string[];
+      enabled?: boolean;
+    }>
+  >([]);
+  const [aiInterfaces, setAiInterfaces] = useState<Array<{ interface_id: string }>>([]);
+  const [aiAgentId, setAiAgentId] = useState("");
+  const [aiInterfaceId, setAiInterfaceId] = useState("");
+
+  useEffect(() => {
+    if (!open || createMode !== "ai") return;
+    let active = true;
+    api
+      .getAgentCapabilities()
+      .then((res) => {
+        if (!active) return;
+        setAiAvailable(res.available);
+        const enabled = (res.agents || []).filter((a) => a.enabled !== false);
+        setAiAgents(enabled);
+        setAiInterfaces(res.interfaces || []);
+        if (enabled.length > 0) {
+          const first = enabled[0];
+          const firstSupported =
+            first.supported_interface_ids && first.supported_interface_ids.length > 0
+              ? first.supported_interface_ids
+              : (res.interfaces || []).map((i) => i.interface_id);
+          setAiAgentId((prev) => prev || first.agent_id);
+          setAiInterfaceId((prev) => {
+            if (prev && firstSupported.includes(prev)) return prev;
+            return first.default_interface_id || firstSupported[0] || "";
+          });
+        }
+      })
+      .catch(() => {
+        if (active) setAiAvailable(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [open, createMode]);
+
   if (!open) return null;
 
   const selectedProject = project || projects[0]?.name || "";
+  const selectedAiAgent = aiAgents.find((a) => a.agent_id === aiAgentId);
+  const aiInterfaceOptions =
+    selectedAiAgent?.supported_interface_ids && selectedAiAgent.supported_interface_ids.length > 0
+      ? selectedAiAgent.supported_interface_ids
+      : aiInterfaces.map((i) => i.interface_id);
+
+  const handleAiAgentChange = (nextId: string) => {
+    setAiAgentId(nextId);
+    const next = aiAgents.find((a) => a.agent_id === nextId);
+    const nextSupported =
+      next?.supported_interface_ids && next.supported_interface_ids.length > 0
+        ? next.supported_interface_ids
+        : aiInterfaces.map((i) => i.interface_id);
+    if (next?.default_interface_id) {
+      setAiInterfaceId(next.default_interface_id);
+    } else if (!nextSupported.includes(aiInterfaceId)) {
+      setAiInterfaceId(nextSupported[0] || "");
+    }
+  };
 
   const reset = () => {
     setTitle("");
@@ -52,6 +121,35 @@ export function TaskFormModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (createMode === "ai") {
+      if (!aiPrompt.trim() || !aiAgentId) {
+        onToast("error", "Prompt and Maestro agent are required");
+        return;
+      }
+      setSubmitting(true);
+      try {
+        const res = await api.createTaskWithAgent({
+          prompt: aiPrompt.trim(),
+          agent_id: aiAgentId,
+          project: selectedProject || undefined,
+          interface_id: aiInterfaceId || undefined,
+        });
+        const runId = res.run?.run_id || res.run?.id || "started";
+        onToast(
+          "success",
+          "AI task creation dispatched via Maestro",
+          `${aiAgentId}${aiInterfaceId ? ` (${aiInterfaceId})` : ""} · run ${String(runId).slice(0, 8)}`
+        );
+        setAiPrompt("");
+        onClose();
+      } catch (err) {
+        onToast("error", "AI task dispatch failed", err instanceof Error ? err.message : String(err));
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (!title.trim()) {
       onToast("error", "Title is required");
       return;
@@ -102,7 +200,9 @@ export function TaskFormModal({
           <div>
             <h2 className="text-sm font-semibold">New Task</h2>
             <p className="mt-0.5 text-xs" style={{ color: "var(--ink-muted)" }}>
-              Writes directly to the project source and reflows your schedule.
+              {createMode === "ai"
+                ? "Describe what you want and let a Maestro agent structure & create the task."
+                : "Writes directly to the project source and reflows your schedule."}
             </p>
           </div>
           <button
@@ -114,20 +214,159 @@ export function TaskFormModal({
           </button>
         </div>
 
+        {/* Manual vs AI Composer Switcher */}
+        <div className="border-b px-5 py-2.5" style={{ borderColor: "var(--border-subtle)" }}>
+          <div
+            className="grid grid-cols-2 rounded-lg border p-0.5 text-xs"
+            style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+          >
+            <button
+              type="button"
+              onClick={() => setCreateMode("manual")}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition-colors cursor-pointer"
+              style={{
+                backgroundColor: createMode === "manual" ? "var(--bg-hover)" : "transparent",
+                color: createMode === "manual" ? "var(--ink-primary)" : "var(--ink-muted)",
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Manual Form
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateMode("ai")}
+              className="inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 font-medium transition-colors cursor-pointer"
+              style={{
+                backgroundColor: createMode === "ai" ? "var(--bg-hover)" : "transparent",
+                color: createMode === "ai" ? "var(--primary)" : "var(--ink-muted)",
+              }}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              Create with AI (Maestro)
+            </button>
+          </div>
+        </div>
+
         {/* Fields */}
+        {createMode === "ai" ? (
+          <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+            {aiAvailable === false ? (
+              <div
+                className="rounded-xl border px-3.5 py-3 text-xs"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor: "var(--border-subtle)",
+                  color: "var(--ink-muted)",
+                }}
+              >
+                Maestro runtime is unavailable on this host. Switch to Manual Form to create the task directly.
+              </div>
+            ) : (
+              <>
+                <div>
+                  <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
+                    Target Project
+                  </label>
+                  <select
+                    value={selectedProject}
+                    onChange={(e) => setProject(e.target.value)}
+                    className="mt-1.5 w-full rounded-lg border px-3 py-2 text-xs focus:outline-none cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--bg-input)",
+                      borderColor: "var(--border-default)",
+                      color: "var(--ink-primary)",
+                    }}
+                  >
+                    {projects.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
+                      Agent / Orchestrator
+                    </label>
+                    <select
+                      value={aiAgentId}
+                      onChange={(e) => handleAiAgentChange(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border px-2.5 py-2 text-xs focus:outline-none cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--bg-input)",
+                        borderColor: "var(--border-default)",
+                        color: "var(--ink-primary)",
+                      }}
+                    >
+                      {aiAgents.map((a) => (
+                        <option key={a.agent_id} value={a.agent_id}>
+                          {a.name || a.agent_id}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
+                      Harness / Interface
+                    </label>
+                    <select
+                      value={aiInterfaceId}
+                      onChange={(e) => setAiInterfaceId(e.target.value)}
+                      className="mt-1.5 w-full rounded-lg border px-2.5 py-2 text-xs focus:outline-none cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--bg-input)",
+                        borderColor: "var(--border-default)",
+                        color: "var(--ink-primary)",
+                      }}
+                    >
+                      {aiInterfaceOptions.length === 0 ? (
+                        <option value="">Default</option>
+                      ) : (
+                        aiInterfaceOptions.map((iface) => (
+                          <option key={iface} value={iface}>
+                            {iface}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
+                    Describe the task *
+                  </label>
+                  <AutoResizeTextarea
+                    minRows={4}
+                    required
+                    autoFocus
+                    value={aiPrompt}
+                    onChange={(e) => setAiPrompt(e.target.value)}
+                    placeholder="Describe the goal, constraints, deadline, or sub-steps. The agent will estimate duration, pick a ref, create the Chronix task, and attach Task Graph subtasks if needed…"
+                    className="mt-1.5 w-full rounded-lg border px-3 py-2 text-xs leading-relaxed focus:border-[var(--primary)] focus:outline-none"
+                    style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           <div>
             <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
               Task Title *
             </label>
-            <input
-              type="text"
+            <AutoResizeTextarea
+              minRows={1}
+              preventNewlineOnEnter
               required
               autoFocus
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="e.g. Ship keyboard command palette"
-              className="mt-1.5 w-full rounded-lg border px-3 py-2 text-sm focus:border-[var(--primary)] focus:outline-none"
+              className="mt-1.5 w-full rounded-lg border px-3 py-2 text-sm leading-snug focus:border-[var(--primary)] focus:outline-none"
               style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
             />
           </div>
@@ -275,12 +514,12 @@ export function TaskFormModal({
             <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
               Description
             </label>
-            <textarea
+            <AutoResizeTextarea
+              minRows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              rows={2}
               placeholder="Optional notes…"
-              className="mt-1.5 w-full rounded-lg border px-3 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
+              className="mt-1.5 w-full rounded-lg border px-3 py-2 text-xs leading-relaxed focus:border-[var(--primary)] focus:outline-none"
               style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
             />
           </div>
@@ -327,6 +566,7 @@ export function TaskFormModal({
             </div>
           </div>
         </div>
+        )}
 
         {/* Footer */}
         <div
@@ -343,12 +583,18 @@ export function TaskFormModal({
           </button>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || (createMode === "ai" && (!aiAgentId || !aiPrompt.trim() || aiAvailable === false))}
             className="inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-semibold transition-all hover:brightness-110 disabled:opacity-50 cursor-pointer"
             style={{ backgroundColor: "var(--primary)", color: "#111214" }}
           >
-            <Plus className="h-3.5 w-3.5 stroke-[2.5]" />
-            {submitting ? "Creating…" : "Create Task"}
+            {createMode === "ai" ? <Bot className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5 stroke-[2.5]" />}
+            {submitting
+              ? createMode === "ai"
+                ? "Dispatching…"
+                : "Creating…"
+              : createMode === "ai"
+              ? "Create with AI"
+              : "Create Task"}
           </button>
         </div>
       </form>

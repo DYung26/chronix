@@ -69,6 +69,7 @@ export function App() {
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [backlogProject, setBacklogProject] = useState<string>("");
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -308,6 +309,27 @@ export function App() {
     [bumpRefresh, pushToast]
   );
 
+  const handlePauseAll = useCallback(async () => {
+    setBusyTaskId("__all__");
+    try {
+      const res = await api.pauseAllTasks();
+      if (res.count === 0) {
+        pushToast("info", "No active tasks running");
+      } else {
+        pushToast(
+          "info",
+          `Paused ${res.count} active task${res.count === 1 ? "" : "s"}`,
+          res.failed.length > 0 ? `${res.failed.length} failed to pause` : undefined
+        );
+      }
+      bumpRefresh();
+    } catch (err) {
+      pushToast("error", "Could not pause all tasks", err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyTaskId(null);
+    }
+  }, [bumpRefresh, pushToast]);
+
   const handleToggleBlock = useCallback(
     async (key: string, currentlyPaused: boolean) => {
       try {
@@ -450,6 +472,7 @@ export function App() {
               onQuickDone={handleQuickDone}
               onQuickResume={handleQuickResume}
               onQuickPause={handleQuickPause}
+              onPauseAll={handlePauseAll}
               onToggleBlock={handleToggleBlock}
               onResumeAllBlocks={handleResumeAllBlocks}
               onNewTask={() => setNewTaskOpen(true)}
@@ -463,6 +486,7 @@ export function App() {
           {view === "backlog" && (
             <BacklogView
               projects={projects}
+              initialProject={backlogProject}
               refreshKey={refreshKey}
               timezone={tz}
               busyTaskId={busyTaskId}
@@ -483,6 +507,10 @@ export function App() {
               conflicts={conflicts}
               onSyncProject={(name) => handleSync([name])}
               onSyncAll={() => handleSync()}
+              onViewProjectTasks={(name) => {
+                setBacklogProject(name);
+                setView("backlog");
+              }}
               syncing={syncing}
               onToast={pushToast}
             />

@@ -17,6 +17,7 @@ import { formatDeadlineShort, formatMinutes } from "../lib/format";
 
 interface BacklogViewProps {
   projects: ProjectInfo[];
+  initialProject?: string;
   refreshKey: number;
   timezone: string;
   busyTaskId: string | null;
@@ -40,6 +41,7 @@ const TIER_META: Record<UrgencyTier, { label: string; color: string; bg: string 
 
 export function BacklogView({
   projects,
+  initialProject = "",
   refreshKey,
   timezone,
   busyTaskId,
@@ -55,7 +57,11 @@ export function BacklogView({
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<"incomplete" | "complete" | "all">("incomplete");
-  const [project, setProject] = useState<string>("");
+  const [project, setProject] = useState<string>(initialProject);
+
+  useEffect(() => {
+    setProject(initialProject);
+  }, [initialProject]);
   const [track, setTrack] = useState<string>("all");
   const [mode, setMode] = useState<string>("all");
   const [query, setQuery] = useState("");

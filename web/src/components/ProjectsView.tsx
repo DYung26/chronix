@@ -5,6 +5,7 @@ import {
   FileText,
   FolderKanban,
   HardDrive,
+  ListTodo,
   RefreshCw,
   TableProperties,
   X,
@@ -18,6 +19,7 @@ interface ProjectsViewProps {
   conflicts: SyncConflict[];
   onSyncProject: (name: string) => void;
   onSyncAll: () => void;
+  onViewProjectTasks: (name: string) => void;
   syncing: boolean;
   onToast: (kind: "success" | "error" | "info", title: string, detail?: string) => void;
 }
@@ -27,6 +29,7 @@ export function ProjectsView({
   conflicts,
   onSyncProject,
   onSyncAll,
+  onViewProjectTasks,
   syncing,
   onToast,
 }: ProjectsViewProps) {
@@ -309,8 +312,20 @@ export function ProjectsView({
                   </div>
                 </div>
 
-                {hasGoogleDoc && (
-                  <div className="mt-4 border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
+                <div className="mt-4 flex flex-col gap-2 border-t pt-3" style={{ borderColor: "var(--border-subtle)" }}>
+                  <button
+                    onClick={() => onViewProjectTasks(p.name)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold hover:bg-[var(--bg-hover)] cursor-pointer"
+                    style={{
+                      borderColor: "var(--primary-border)",
+                      backgroundColor: "var(--primary-soft)",
+                      color: "var(--primary)",
+                    }}
+                  >
+                    <ListTodo className="h-3.5 w-3.5" />
+                    View Tasks ({p.counts.incomplete} open)
+                  </button>
+                  {hasGoogleDoc && (
                     <button
                       onClick={() => inspectTabs(p.name)}
                       className="flex w-full items-center justify-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium hover:bg-[var(--bg-hover)] cursor-pointer"
@@ -319,8 +334,8 @@ export function ProjectsView({
                       <TableProperties className="h-3.5 w-3.5" />
                       Inspect Google Doc Tabs
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             );
           })}

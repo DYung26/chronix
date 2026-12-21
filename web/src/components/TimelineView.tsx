@@ -51,6 +51,7 @@ interface TimelineViewProps {
   onQuickDone: (id: string) => void;
   onQuickResume: (id: string) => void;
   onQuickPause: (id: string) => void;
+  onPauseAll: () => void;
   onToggleBlock: (key: string, currentlyPaused: boolean) => void;
   onResumeAllBlocks: () => void;
   onNewTask: () => void;
@@ -547,6 +548,7 @@ export function TimelineView({
   onQuickDone,
   onQuickResume,
   onQuickPause,
+  onPauseAll,
   onToggleBlock,
   onResumeAllBlocks,
   onNewTask,
@@ -720,9 +722,11 @@ export function TimelineView({
       {activeTask && (
         <LiveFocusBanner
           task={activeTask}
+          activeCount={today?.active_tasks.length || 1}
           nowMs={nowMs}
-          busy={busyTaskId === activeTask.id}
+          busy={busyTaskId === activeTask.id || busyTaskId === "__all__"}
           onPause={onQuickPause}
+          onPauseAll={onPauseAll}
           onDone={onQuickDone}
           onInspect={onSelectTask}
         />
