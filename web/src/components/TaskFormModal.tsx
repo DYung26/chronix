@@ -63,15 +63,15 @@ export function TaskFormModal({
         setAiAgents(enabled);
         setAiInterfaces(res.interfaces || []);
         if (enabled.length > 0) {
-          const first = enabled[0];
-          const firstSupported =
-            first.supported_interface_ids && first.supported_interface_ids.length > 0
-              ? first.supported_interface_ids
+          const retained = enabled.find((a) => a.agent_id === aiAgentId) || enabled[0];
+          const supported =
+            retained.supported_interface_ids && retained.supported_interface_ids.length > 0
+              ? retained.supported_interface_ids
               : (res.interfaces || []).map((i) => i.interface_id);
-          setAiAgentId((prev) => prev || first.agent_id);
+          setAiAgentId(retained.agent_id);
           setAiInterfaceId((prev) => {
-            if (prev && firstSupported.includes(prev)) return prev;
-            return first.default_interface_id || firstSupported[0] || "";
+            if (prev && supported.includes(prev)) return prev;
+            return retained.default_interface_id || supported[0] || "";
           });
         }
       })

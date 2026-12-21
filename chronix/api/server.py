@@ -380,11 +380,6 @@ def make_handler(
                     self._send_json(_status_for_result(res), res)
                     return
 
-                if path == "/api/v1/tasks/pause-all":
-                    res = service.pause_all_tasks()
-                    self._send_json(_status_for_result(res), res)
-                    return
-
                 if path == "/api/v1/tasks":
                     res = service.list_tasks(
                         project=(qs.get("project") or [None])[0] or None,

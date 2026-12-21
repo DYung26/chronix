@@ -313,13 +313,19 @@ export function App() {
     setBusyTaskId("__all__");
     try {
       const res = await api.pauseAllTasks();
-      if (res.count === 0) {
+      if (res.count === 0 && res.failed.length > 0) {
+        pushToast(
+          "error",
+          `Could not pause ${res.failed.length} active task${res.failed.length === 1 ? "" : "s"}`,
+          res.failed[0]?.message
+        );
+      } else if (res.count === 0) {
         pushToast("info", "No active tasks running");
       } else {
         pushToast(
-          "info",
+          res.failed.length > 0 ? "warning" : "info",
           `Paused ${res.count} active task${res.count === 1 ? "" : "s"}`,
-          res.failed.length > 0 ? `${res.failed.length} failed to pause` : undefined
+          res.failed.length > 0 ? `${res.failed.length} failed: ${res.failed[0]?.message || ""}` : undefined
         );
       }
       bumpRefresh();
