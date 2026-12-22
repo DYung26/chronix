@@ -6,6 +6,30 @@ from chronix.mcp import tools_write
 
 
 class TestMCPWriteContext(unittest.TestCase):
+    def test_deadline_backfill_loads_all_projects_before_project_scoped_write(self):
+        ensure_context = Mock(return_value=None)
+        config = MagicMock()
+        config.find_project.return_value.name = "alpha"
+        aggregator = MagicMock()
+        aggregator.aggregate.return_value = []
+
+        def compute_deadlines(tasks, now):
+            self.assertTrue(ensure_context.called)
+            return []
+
+        with (
+            patch.object(tools_write, "_ensure_write_context", ensure_context),
+            patch.object(tools_write, "_load_config", return_value=config),
+            patch("chronix.core.aggregation.TaskAggregator", return_value=aggregator),
+            patch("chronix.core.deadline_backfill.compute_backlog_deadlines", side_effect=compute_deadlines),
+            patch.object(tools_write._context, "projects", []),
+        ):
+            result = tools_write.deadlines_apply(project_token="alpha")
+
+        self.assertEqual(result, {"ok": True, "updated": 0, "message": "No eligible tasks in scope."})
+        ensure_context.assert_called_once_with()
+        aggregator.aggregate.assert_called_once_with([])
+
     def test_update_task_loads_context_before_duplicate_ref_check(self):
         ensure_context = Mock(return_value=None)
         config = MagicMock()

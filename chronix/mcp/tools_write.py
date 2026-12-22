@@ -550,7 +550,8 @@ def deadlines_apply(
         return validation_error("Specify exactly one of task_id, project_token, or all_projects=True.")
     if scopes_given > 1:
         return validation_error("Specify only one of task_id, project_token, or all_projects.")
-    context_error = _ensure_write_context(project_token)
+    # Deadline backfill is global even when writes are restricted to one project.
+    context_error = _ensure_write_context()
     if context_error is not None:
         return context_error
 
