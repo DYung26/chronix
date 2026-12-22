@@ -171,19 +171,29 @@ export const api = {
       { method: "POST", body: "{}" }
     ),
 
-  pauseTask: (taskId: string) =>
-    request<{ ok: boolean; task_id: string; session_duration?: string }>(
+  pauseTask: (taskId: string, opts?: { discard_session?: boolean }) =>
+    request<{
+      ok: boolean;
+      task_id: string;
+      session_duration?: string;
+      discarded?: boolean;
+      over_estimate?: boolean;
+      logged_duration?: string;
+      estimated_duration?: string;
+      warning?: string;
+    }>(
       `/api/v1/tasks/${encodeURIComponent(taskId)}/pause`,
-      { method: "POST", body: "{}" }
+      { method: "POST", body: JSON.stringify(opts || {}) }
     ),
 
-  pauseAllTasks: () =>
+  pauseAllTasks: (opts?: { discard_session?: boolean }) =>
     request<{
       ok: boolean;
       count: number;
       paused: string[];
       failed: Array<{ task_id: string; message: string }>;
-    }>("/api/v1/tasks/pause-all", { method: "POST", body: "{}" }),
+      discarded?: boolean;
+    }>("/api/v1/tasks/pause-all", { method: "POST", body: JSON.stringify(opts || {}) }),
 
   listProjects: () =>
     request<{ ok: boolean; projects: ProjectInfo[]; sync_conflicts: SyncConflict[] }>(

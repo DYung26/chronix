@@ -278,15 +278,29 @@ export function App() {
   );
 
   const handleQuickPause = useCallback(
-    async (taskId: string) => {
+    async (taskId: string, discardSession = false) => {
       setBusyTaskId(taskId);
       try {
-        const res = await api.pauseTask(taskId);
-        pushToast(
-          "info",
-          "Session paused",
-          res.session_duration ? `Logged ${res.session_duration}` : undefined
-        );
+        const res = await api.pauseTask(taskId, { discard_session: discardSession });
+        if (res.discarded) {
+          pushToast("info", "Timer stopped", "Active session discarded without logging.");
+        } else if (res.over_estimate) {
+          pushToast(
+            "warning",
+            "Session paused (over estimate)",
+            res.warning || (res.session_duration ? `Logged ${res.session_duration}` : undefined),
+            {
+              label: "Inspect & extend",
+              onClick: () => setSelectedTaskId(taskId),
+            }
+          );
+        } else {
+          pushToast(
+            "info",
+            "Session paused",
+            res.session_duration ? `Logged ${res.session_duration}` : undefined
+          );
+        }
         bumpRefresh();
       } catch (err) {
         if (err instanceof ApiError && err.code === "would_exceed_estimate") {
@@ -309,22 +323,23 @@ export function App() {
     [bumpRefresh, pushToast]
   );
 
-  const handlePauseAll = useCallback(async () => {
+  const handlePauseAll = useCallback(async (discardSession = false) => {
     setBusyTaskId("__all__");
     try {
-      const res = await api.pauseAllTasks();
+      const res = await api.pauseAllTasks({ discard_session: discardSession });
       if (res.count === 0 && res.failed.length > 0) {
         pushToast(
           "error",
-          `Could not pause ${res.failed.length} active task${res.failed.length === 1 ? "" : "s"}`,
+          `Could not stop ${res.failed.length} active task${res.failed.length === 1 ? "" : "s"}`,
           res.failed[0]?.message
         );
       } else if (res.count === 0) {
         pushToast("info", "No active tasks running");
       } else {
+        const verb = discardSession ? "Stopped (discarded)" : "Paused";
         pushToast(
           res.failed.length > 0 ? "warning" : "info",
-          `Paused ${res.count} active task${res.count === 1 ? "" : "s"}`,
+          `${verb} ${res.count} active task${res.count === 1 ? "" : "s"}`,
           res.failed.length > 0 ? `${res.failed.length} failed: ${res.failed[0]?.message || ""}` : undefined
         );
       }

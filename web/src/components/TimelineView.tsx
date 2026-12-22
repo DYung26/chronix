@@ -50,8 +50,8 @@ interface TimelineViewProps {
   onSelectTask: (id: string) => void;
   onQuickDone: (id: string) => void;
   onQuickResume: (id: string) => void;
-  onQuickPause: (id: string) => void;
-  onPauseAll: () => void;
+  onQuickPause: (id: string, discardSession?: boolean) => void;
+  onPauseAll: (discardSession?: boolean) => void;
   onToggleBlock: (key: string, currentlyPaused: boolean) => void;
   onResumeAllBlocks: () => void;
   onNewTask: () => void;
@@ -560,7 +560,7 @@ export function TimelineView({
   const primary = today?.primary_schedule;
   const secondary = today?.secondary_schedule;
   const editorial = primary ? formatEditorialDate(primary.date, tz) : formatEditorialDate(new Date().toISOString());
-  const activeTask = today?.active_tasks[0] || null;
+  const activeTasks = today?.active_tasks || [];
   const allConflicts = [
     ...(primary?.conflicts || []),
     ...(splitMode && secondary ? secondary.conflicts : []),
@@ -718,13 +718,12 @@ export function TimelineView({
         </div>
       </header>
 
-      {/* Active Session Focus Banner */}
-      {activeTask && (
+      {/* Active Session Focus Banner / Running Tasks Panel */}
+      {activeTasks.length > 0 && (
         <LiveFocusBanner
-          task={activeTask}
-          activeCount={today?.active_tasks.length || 1}
+          tasks={activeTasks}
           nowMs={nowMs}
-          busy={busyTaskId === activeTask.id || busyTaskId === "__all__"}
+          busyTaskId={busyTaskId}
           onPause={onQuickPause}
           onPauseAll={onPauseAll}
           onDone={onQuickDone}

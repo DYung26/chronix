@@ -512,7 +512,8 @@ def make_handler(
                     return
 
                 if path == "/api/v1/tasks/pause-all":
-                    res = service.pause_all_tasks()
+                    discard_session = bool(body.get("discard_session", False))
+                    res = service.pause_all_tasks(discard_session=discard_session)
                     self._send_json(_status_for_result(res), res)
                     return
 
@@ -531,7 +532,12 @@ def make_handler(
                         elif action == "undone":
                             res = service.mark_undone(task_id, source_token=source_token)
                         elif action == "pause":
-                            res = service.pause_task(task_id, source_token=source_token)
+                            discard_session = bool(body.get("discard_session", False))
+                            res = service.pause_task(
+                                task_id,
+                                source_token=source_token,
+                                discard_session=discard_session,
+                            )
                         elif action == "resume":
                             res = service.resume_task(task_id, source_token=source_token)
                         else:

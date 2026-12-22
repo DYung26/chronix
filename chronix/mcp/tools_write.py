@@ -408,14 +408,19 @@ def mark_done(task_id: str, source_token: Optional[str] = None) -> dict[str, Any
     return result
 
 
-def pause_task(task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
+def pause_task(
+    task_id: str,
+    source_token: Optional[str] = None,
+    discard_session: bool = False,
+) -> dict[str, Any]:
     """Close the currently active work session on a task.
 
     The first pause uses the task's scheduled calendar start as the session
-    start time; subsequent pauses use the `resume` timestamp. If this would
-    bring logged time to or past the task's estimated duration, this returns
-    a structured warning instead of pausing -- call `set_duration` to extend
-    first, or `mark_done` to complete it instead.
+    start time; subsequent pauses use the `resume` timestamp (`active_since`).
+    When `discard_session=True`, clears `active_since` without appending a work
+    session (useful when a timer was left running accidentally). Pausing never
+    fails if logged time meets or exceeds the estimate; instead it succeeds and
+    includes `over_estimate=True` and a `warning` message.
     """
     context_error = _ensure_write_context(source_token)
     if context_error is not None:
@@ -424,11 +429,21 @@ def pause_task(task_id: str, source_token: Optional[str] = None) -> dict[str, An
     task = _find_task_in_context(task_id)
     if task is None:
         return not_found_error("task", task_id)
-    if task.is_paused:
+    if task.is_paused and task.active_since is None:
         return validation_error(f"Task '{task_id}' is already paused.")
 
     config = _load_config()
     tz = _configured_tz(config)
+
+    if discard_session:
+        if task.active_since is None:
+            return validation_error(f"Task '{task_id}' has no active session to discard.")
+        update = TaskUpdate(metadata_remove=[KEY_ACTIVE_SINCE])
+        result = _apply_update("pause_task", task_id, update, source_token, config)
+        if result.get("ok"):
+            result["discarded"] = True
+        return result
+
     now = datetime.now(timezone.utc)
 
     if task.active_since is not None:
@@ -444,22 +459,6 @@ def pause_task(task_id: str, source_token: Optional[str] = None) -> dict[str, An
     sessions = task.sessions + [new_session]
     prospective_actual = sum((s.duration for s in sessions), timedelta())
 
-    if prospective_actual >= task.estimated_duration:
-        return {
-            "ok": False,
-            "error": "would_exceed_estimate",
-            "message": (
-                f"Pausing now would bring logged time to {serialize_duration(prospective_actual)}, "
-                f"at or past the {serialize_duration(task.estimated_duration)} estimate."
-            ),
-            "prospective_logged_duration": serialize_duration(prospective_actual),
-            "estimated_duration": serialize_duration(task.estimated_duration),
-            "resolution_options": [
-                "Call set_duration with a longer duration, then retry pause_task.",
-                "Call mark_done instead to complete the task now.",
-            ],
-        }
-
     update = TaskUpdate(
         metadata={KEY_SESSIONS: serialize_sessions(sessions, tz)},
         metadata_remove=[KEY_ACTIVE_SINCE],
@@ -467,6 +466,15 @@ def pause_task(task_id: str, source_token: Optional[str] = None) -> dict[str, An
     result = _apply_update("pause_task", task_id, update, source_token, config)
     if result.get("ok"):
         result["session_duration"] = serialize_duration(new_session.duration)
+        if prospective_actual >= task.estimated_duration:
+            result["over_estimate"] = True
+            result["logged_duration"] = serialize_duration(prospective_actual)
+            result["estimated_duration"] = serialize_duration(task.estimated_duration)
+            result["warning"] = (
+                f"Logged time ({serialize_duration(prospective_actual)}) has reached or exceeded "
+                f"the {serialize_duration(task.estimated_duration)} estimate. "
+                "Extend the estimate if more work remains, or mark the task done."
+            )
     return result
 
 

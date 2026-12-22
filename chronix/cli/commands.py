@@ -2867,8 +2867,10 @@ def pause_command(args: list[str]) -> int:
     )
     from chronix.cli.interactive_prompts import prompt_task_id
 
-    usage = "Usage: pause <task_id> [--source <name>]"
+    usage = "Usage: pause <task_id> [--discard] [--source <name>]"
     doc_token, remaining = _parse_edit_flags(args)
+    discard_session = "--discard" in remaining
+    remaining = [a for a in remaining if a != "--discard"]
 
     if not remaining:
         task_id = prompt_task_id("pause")
@@ -2885,7 +2887,7 @@ def pause_command(args: list[str]) -> int:
         print_error(f"Task '{task_id}' not found. Run 'sync' first.")
         return 1
 
-    if task.is_paused:
+    if task.is_paused and task.active_since is None:
         print_error(f"Task '{task_id}' is already paused.")
         return 1
 
@@ -2895,6 +2897,16 @@ def pause_command(args: list[str]) -> int:
     except Exception as e:
         print_error(f"Failed to load configuration: {e}")
         return 1
+
+    if discard_session:
+        if task.active_since is None:
+            print_error(f"Task '{task_id}' has no active session to discard.")
+            return 1
+        update = TaskUpdate(metadata_remove=[KEY_ACTIVE_SINCE])
+        rc = _run_task_update(task_id, update, doc_token)
+        if rc == 0:
+            print_success(f"Task '{task_id}' timer stopped (active session discarded).")
+        return rc
 
     now = datetime.now(timezone.utc)
 
@@ -2918,45 +2930,18 @@ def pause_command(args: list[str]) -> int:
         metadata_remove=[KEY_ACTIVE_SINCE],
     )
 
-    if prospective_actual >= task.estimated_duration:
-        from chronix.core.metadata import parse_duration
-
-        print_warning(
-            f"Pausing '{task_id}' now would bring logged time to "
-            f"{format_duration(prospective_actual)}, at or past its "
-            f"{format_duration(task.estimated_duration)} estimate."
-        )
-        choice = console.input(
-            "Enter a new duration to extend and pause (e.g. 3h), "
-            "'done' to mark it complete instead, or leave blank to cancel: "
-        ).strip()
-
-        if not choice:
-            print_info("Pause cancelled.")
-            return 1
-
-        if choice.lower() == "done":
-            done_args = [task_id] + (["--source", doc_token] if doc_token else [])
-            return done_command(done_args)
-
-        new_duration = parse_duration(choice)
-        if new_duration is None:
-            print_error(f"Invalid duration: '{choice}'. Use: 2h, 30m, 2hours, 30minutes")
-            return 1
-        if new_duration <= prospective_actual:
-            print_error(
-                f"New duration must exceed {format_duration(prospective_actual)} "
-                f"(the logged time this pause would produce)."
-            )
-            return 1
-        update.duration = new_duration
-
     rc = _run_task_update(task_id, update, doc_token)
     if rc == 0:
         print_success(
             f"Task '{task_id}' paused. "
             f"Session: {format_duration(new_session.duration)}"
         )
+        if prospective_actual >= task.estimated_duration:
+            print_warning(
+                f"Logged time ({format_duration(prospective_actual)}) has reached or exceeded "
+                f"the {format_duration(task.estimated_duration)} estimate. "
+                "Extend the estimate with 'duration' if more work remains, or run 'done'."
+            )
     return rc
 
 
