@@ -39,5 +39,30 @@ def validation_error(message: str, field: Optional[str] = None) -> dict[str, Any
     return error
 
 
+def duplicate_ref_error(
+    ref: str,
+    existing_task_id: Optional[str],
+    existing_title: str,
+    existing_project: Optional[str] = None,
+) -> dict[str, Any]:
+    id_part = f"id={existing_task_id}" if existing_task_id else "id=unknown"
+    project_part = f" in project '{existing_project}'" if existing_project else ""
+    error: dict[str, Any] = {
+        "ok": False,
+        "error": "duplicate_ref",
+        "field": "ref",
+        "ref": ref,
+        "existing_task_id": existing_task_id,
+        "existing_title": existing_title,
+        "message": (
+            f"Duplicate ref '{ref}': already used by task "
+            f"'{existing_title}' ({id_part}){project_part}."
+        ),
+    }
+    if existing_project:
+        error["existing_project"] = existing_project
+    return error
+
+
 def command_error(message: str) -> dict[str, Any]:
     return {"ok": False, "error": "command_failed", "message": message}

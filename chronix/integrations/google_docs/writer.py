@@ -28,7 +28,7 @@ from chronix.core.metadata import (
 )
 from chronix.core.models import Task, generate_task_id
 from chronix.core.todo import EXCLUDED_TAB_TITLES, TaskParser
-from chronix.core.writer import NewTask, TaskNotFoundError, TaskUpdate, TaskWriter
+from chronix.core.writer import DuplicateRefError, NewTask, TaskNotFoundError, TaskUpdate, TaskWriter
 from chronix.integrations.google_docs.auth import AuthStrategy, get_default_auth_strategy
 from chronix.integrations.google_docs.tabs import flatten_tabs, format_tab_titles, resolve_scoped_tabs
 
@@ -76,6 +76,13 @@ class GoogleDocsTaskWriter(TaskWriter):
             documentId=document_id,
             includeTabsContent=True,
         ).execute()
+
+        _check_duplicate_ref_in_doc(
+            doc,
+            task.ref or task.extra.get(KEY_REF),
+            root_tab_id=self._root_tab_id,
+            project_tab=self._project_tab,
+        )
 
         placeholder_index, placeholder_existed, tab_id, task_indent = self._find_insertion_point(doc, task.tab)
 
@@ -249,6 +256,14 @@ class GoogleDocsTaskWriter(TaskWriter):
         )
         if element is None:
             raise TaskNotFoundError(task_id)
+
+        _check_duplicate_ref_in_doc(
+            doc,
+            update.metadata.get(KEY_REF),
+            exclude_task_id=task_id,
+            root_tab_id=self._root_tab_id,
+            project_tab=self._project_tab,
+        )
 
         requests = _build_update_requests(element, tab_id, update, self._tz, content, element_index)
         if requests:
@@ -1009,6 +1024,59 @@ def _find_task_element_by_id(
                 return element, tab_id, content, index
 
     return None, None, [], -1
+
+
+def _check_duplicate_ref_in_doc(
+    doc: dict[str, Any],
+    ref: str | None,
+    *,
+    exclude_task_id: str | None = None,
+    root_tab_id: str | None = None,
+    project_tab: str | None = None,
+) -> None:
+    """Raise DuplicateRefError if any scoped task in ``doc`` already uses ``ref``."""
+    normalized = ref.strip() if isinstance(ref, str) else ""
+    if not normalized:
+        return
+
+    tabs = resolve_scoped_tabs(
+        doc,
+        root_tab_id=root_tab_id,
+        project_tab=project_tab,
+    )
+    sources: list[list[dict[str, Any]]] = []
+    if tabs:
+        for tab_data in tabs:
+            tab_title = tab_data.get("tabProperties", {}).get("title", "")
+            if tab_title.lower() in EXCLUDED_TAB_TITLES:
+                continue
+            sources.append(tab_data.get("documentTab", {}).get("body", {}).get("content", []))
+    else:
+        sources.append(doc.get("body", {}).get("content", []))
+
+    for content in sources:
+        checkbox_list_id = _find_checkbox_list_id(content)
+        if checkbox_list_id is None:
+            continue
+        for element in content:
+            if "paragraph" not in element:
+                continue
+            paragraph = element["paragraph"]
+            if paragraph.get("bullet", {}).get("listId") != checkbox_list_id:
+                continue
+            text = _paragraph_text(paragraph)
+            if not text or " ::: " not in text or text == TaskParser.TASK_IDENTIFIER:
+                continue
+            title, meta_part = text.split(" ::: ", 1)
+            meta = parse_metadata(meta_part)
+            existing_ref = (meta.get(KEY_REF) or "").strip()
+            existing_id = meta.get(KEY_ID)
+            if existing_ref == normalized and (exclude_task_id is None or existing_id != exclude_task_id):
+                raise DuplicateRefError(
+                    normalized,
+                    existing_task_id=existing_id,
+                    existing_title=title.strip(),
+                )
 
 
 def _separator_insert_index(element: dict[str, Any]) -> int:

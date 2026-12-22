@@ -127,3 +127,25 @@ class TaskNotFoundError(Exception):
     def __init__(self, task_id: str) -> None:
         self.task_id = task_id
         super().__init__(f"Task with id='{task_id}' not found")
+
+
+class DuplicateRefError(Exception):
+    """Raised when a task write would introduce a duplicate ref."""
+
+    def __init__(
+        self,
+        ref: str,
+        existing_task_id: Optional[str] = None,
+        existing_title: Optional[str] = None,
+        existing_project: Optional[str] = None,
+    ) -> None:
+        self.ref = ref
+        self.existing_task_id = existing_task_id
+        self.existing_title = existing_title or ""
+        self.existing_project = existing_project
+        id_part = f"id={existing_task_id}" if existing_task_id else "id=unknown"
+        title_part = f" '{self.existing_title}'" if self.existing_title else ""
+        project_part = f" in project '{existing_project}'" if existing_project else ""
+        super().__init__(
+            f"Duplicate ref '{ref}': already used by task{title_part} ({id_part}){project_part}."
+        )
