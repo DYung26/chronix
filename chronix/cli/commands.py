@@ -2120,7 +2120,8 @@ def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -
         return 1
 
     if KEY_REF in update.metadata:
-        normalized_ref = update.metadata[KEY_REF].strip()
+        raw_ref = update.metadata[KEY_REF]
+        normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""
         update.metadata[KEY_REF] = normalized_ref
         if normalized_ref and not _validate_unique_ref_for_cli(
             normalized_ref, config, exclude_task_id=task_id

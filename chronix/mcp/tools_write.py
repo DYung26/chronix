@@ -304,7 +304,8 @@ def update_task(
         update.metadata_remove.extend(metadata_remove)
 
     if KEY_REF in update.metadata:
-        normalized_ref = update.metadata[KEY_REF].strip()
+        raw_ref = update.metadata[KEY_REF]
+        normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""
         update.metadata[KEY_REF] = normalized_ref
         if normalized_ref:
             dup_error = _check_duplicate_ref(normalized_ref, task_id)
@@ -409,7 +410,8 @@ def set_metadata(
         )
     metadata_copy = dict(metadata) if metadata else {}
     if KEY_REF in metadata_copy:
-        normalized_ref = metadata_copy[KEY_REF].strip()
+        raw_ref = metadata_copy[KEY_REF]
+        normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""
         metadata_copy[KEY_REF] = normalized_ref
         if normalized_ref:
             dup_error = _check_duplicate_ref(normalized_ref, task_id)
