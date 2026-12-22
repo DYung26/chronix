@@ -39,6 +39,7 @@ VALID_EDGE_KINDS = (
 TRACKED_FIELDS = (
     "title",
     "plan",
+    "raw_prompt",
     "status",
     "parent_id",
     "assignee",
@@ -151,6 +152,7 @@ class TaskGraphStore:
                     discovered_from TEXT REFERENCES nodes(id) ON DELETE SET NULL,
                     title TEXT NOT NULL,
                     plan TEXT NOT NULL DEFAULT '',
+                    raw_prompt TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'pending',
                     assignee TEXT,
                     version INTEGER NOT NULL DEFAULT 1,
@@ -187,6 +189,9 @@ class TaskGraphStore:
                 CREATE INDEX IF NOT EXISTS idx_revisions_node ON revisions(node_id, version);
                 """
             )
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(nodes)").fetchall()}
+            if "raw_prompt" not in cols:
+                conn.execute("ALTER TABLE nodes ADD COLUMN raw_prompt TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _row_to_node(row: sqlite3.Row) -> dict[str, Any]:
@@ -198,6 +203,7 @@ class TaskGraphStore:
             "discovered_from": row["discovered_from"],
             "title": row["title"],
             "plan": row["plan"],
+            "raw_prompt": row["raw_prompt"] if "raw_prompt" in row.keys() else "",
             "status": row["status"],
             "assignee": row["assignee"],
             "version": int(row["version"]),
@@ -308,6 +314,7 @@ class TaskGraphStore:
         depends_on: Optional[list[str]] = None,
         root_task_id: Optional[str] = None,
         plan: str = "",
+        raw_prompt: str = "",
         status: str = "pending",
         assignee: Optional[str] = None,
         actor: str = "user",
@@ -355,8 +362,8 @@ class TaskGraphStore:
                 """
                 INSERT INTO nodes (
                     id, project, root_task_id, parent_id, discovered_from,
-                    title, plan, status, assignee, version, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    title, plan, raw_prompt, status, assignee, version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                 """,
                 (
                     nid,
@@ -366,6 +373,7 @@ class TaskGraphStore:
                     discovered_from,
                     clean_title,
                     plan or "",
+                    raw_prompt or "",
                     status,
                     assignee,
                     now,
@@ -422,6 +430,7 @@ class TaskGraphStore:
         *,
         title: str | _UnsetType = _UNSET,
         plan: str | _UnsetType = _UNSET,
+        raw_prompt: str | _UnsetType = _UNSET,
         status: str | _UnsetType = _UNSET,
         parent_id: Optional[str] | _UnsetType = _UNSET,
         assignee: Optional[str] | _UnsetType = _UNSET,
@@ -442,6 +451,8 @@ class TaskGraphStore:
                 proposed["title"] = clean_title
             if not isinstance(plan, _UnsetType):
                 proposed["plan"] = plan if plan is not None else ""
+            if not isinstance(raw_prompt, _UnsetType):
+                proposed["raw_prompt"] = raw_prompt if raw_prompt is not None else ""
             if not isinstance(status, _UnsetType):
                 self._validate_status(status)
                 proposed["status"] = status
@@ -473,6 +484,7 @@ class TaskGraphStore:
                 UPDATE nodes
                 SET title = ?,
                     plan = ?,
+                    raw_prompt = ?,
                     status = ?,
                     parent_id = ?,
                     assignee = ?,
@@ -485,6 +497,7 @@ class TaskGraphStore:
                 (
                     updated_values["title"],
                     updated_values["plan"],
+                    updated_values["raw_prompt"],
                     updated_values["status"],
                     updated_values["parent_id"],
                     updated_values["assignee"],
@@ -725,9 +738,16 @@ class TaskGraphStore:
 
         roots = [nodes_by_id[root_id]] if root_id and root_id in nodes_by_id else children_by_parent.get(None, [])
 
-        def _format_node(node: dict[str, Any]) -> str:
+        def _format_node(node: dict[str, Any], parent_node: Optional[dict[str, Any]] = None) -> str:
             icon = STATUS_ICONS.get(node["status"], "?")
-            parts = [f"{icon} [{node['id']}] {node['title']}"]
+            parts = [f"{icon} [{node['id']}]"]
+            if node.get("project") and (parent_node is None or node["project"] != parent_node.get("project")):
+                parts.append(f"<{node['project']}>")
+            if node.get("root_task_id") and (
+                parent_node is None or node["root_task_id"] != parent_node.get("root_task_id")
+            ):
+                parts.append(f"(task:{node['root_task_id']})")
+            parts.append(node["title"])
             if node["child_count"] > 0:
                 parts.append(f"({node['done_count']}/{node['total_count']})")
             if node["version"] > 1:
@@ -738,18 +758,24 @@ class TaskGraphStore:
 
         lines: list[str] = []
 
-        def _walk(node: dict[str, Any], prefix: str, is_last: bool, is_root: bool) -> None:
+        def _walk(
+            node: dict[str, Any],
+            prefix: str,
+            is_last: bool,
+            is_root: bool,
+            parent_node: Optional[dict[str, Any]] = None,
+        ) -> None:
             if is_root:
-                lines.append(_format_node(node))
+                lines.append(_format_node(node, parent_node))
                 child_prefix = ""
             else:
                 connector = "└── " if is_last else "├── "
-                lines.append(f"{prefix}{connector}{_format_node(node)}")
+                lines.append(f"{prefix}{connector}{_format_node(node, parent_node)}")
                 child_prefix = prefix + ("    " if is_last else "│   ")
 
             children = children_by_parent.get(node["id"], [])
             for idx, child in enumerate(children):
-                _walk(child, child_prefix, idx == len(children) - 1, is_root=False)
+                _walk(child, child_prefix, idx == len(children) - 1, is_root=False, parent_node=node)
 
         for idx, root in enumerate(roots):
             _walk(root, "", idx == len(roots) - 1, is_root=True)
