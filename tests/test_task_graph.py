@@ -512,3 +512,42 @@ def test_http_api_graph_endpoints_and_viewer(tmp_path: Path):
             assert "Chronix — Subtask Graph" in html
             assert "/api/graph" in html
             assert "Evolution Timeline" in html
+
+
+def test_raw_prompt_and_cross_project_tree_rendering(tmp_path) -> None:
+    store = TaskGraphStore(tmp_path / "graph.db")
+    rant = "I want agent orchestration to work across chronix and maestro."
+    goal = store.create_node(
+        "Make agent orchestration work",
+        project="",
+        raw_prompt=rant,
+        plan="Coordinate chronix + maestro changes",
+    )
+    assert goal["raw_prompt"] == rant
+
+    chronix_node = store.create_node(
+        "Store raw_prompt and cross-project tree",
+        project="chronix",
+        parent_id=goal["id"],
+        root_task_id="D1s7EAI1",
+    )
+    sub_node = store.create_node(
+        "Add raw_prompt column",
+        parent_id=chronix_node["id"],
+    )
+    maestro_node = store.create_node(
+        "Add task-intake-agent",
+        project="maestro",
+        parent_id=goal["id"],
+        root_task_id="XRxv3BpP",
+    )
+
+    tree = store.render_tree_text(root_id=goal["id"])
+    assert "Make agent orchestration work" in tree
+    assert "<chronix> (task:D1s7EAI1) Store raw_prompt and cross-project tree" in tree
+    assert "<maestro> (task:XRxv3BpP) Add task-intake-agent" in tree
+    assert sub_node["id"] in tree
+
+    updated = store.update_node(goal["id"], raw_prompt=rant + " v2", reason="refined prompt")
+    assert updated["raw_prompt"] == rant + " v2"
+    assert updated["version"] == 2

@@ -27,6 +27,7 @@ def graph_add_node(
     depends_on: Optional[list[str]] = None,
     root_task_id: Optional[str] = None,
     plan: str = "",
+    raw_prompt: str = "",
     status: str = "pending",
     assignee: Optional[str] = None,
     actor: str = "agent",
@@ -47,6 +48,7 @@ def graph_add_node(
             depends_on=depends_on,
             root_task_id=root_task_id,
             plan=plan,
+            raw_prompt=raw_prompt,
             status=status,
             assignee=assignee,
             actor=actor,
@@ -68,6 +70,7 @@ def graph_update_node(
     title: Optional[str] = None,
     status: Optional[str] = None,
     plan: Optional[str] = None,
+    raw_prompt: Optional[str] = None,
     parent_id: Optional[str] = None,
     assignee: Optional[str] = None,
     project: Optional[str] = None,
@@ -88,6 +91,8 @@ def graph_update_node(
         kwargs["status"] = status
     if plan is not None:
         kwargs["plan"] = plan
+    if raw_prompt is not None:
+        kwargs["raw_prompt"] = raw_prompt
     if parent_id is not None:
         kwargs["parent_id"] = None if parent_id == "" else parent_id
     if assignee is not None:

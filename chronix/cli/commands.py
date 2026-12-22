@@ -3252,7 +3252,7 @@ def _graph_add_command(args: list[str]) -> int:
     usage = (
         "Usage: graph add <title> [--project <p>] [--parent <id>] "
         "[--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] "
-        "[--plan <text>] [--assignee <name>] [--status <s>]"
+        "[--plan <text>] [--raw-prompt <text>] [--assignee <name>] [--status <s>]"
     )
     try:
         positionals, flags = _parse_graph_flags(
@@ -3264,6 +3264,7 @@ def _graph_add_command(args: list[str]) -> int:
                 "--depends",
                 "--root-task",
                 "--plan",
+                "--raw-prompt",
                 "--assignee",
                 "--status",
                 "--actor",
@@ -3294,6 +3295,7 @@ def _graph_add_command(args: list[str]) -> int:
             depends_on=depends_on,
             root_task_id=flags.get("--root-task"),
             plan=flags.get("--plan", ""),
+            raw_prompt=flags.get("--raw-prompt", ""),
             status=flags.get("--status", "pending"),
             assignee=flags.get("--assignee"),
             actor=flags.get("--actor", "user"),
@@ -3322,6 +3324,7 @@ def _graph_update_command(args: list[str]) -> int:
                 "--title",
                 "--status",
                 "--plan",
+                "--raw-prompt",
                 "--parent",
                 "--assignee",
                 "--project",
@@ -3352,6 +3355,8 @@ def _graph_update_command(args: list[str]) -> int:
         kwargs["status"] = flags["--status"]
     if "--plan" in flags:
         kwargs["plan"] = flags["--plan"]
+    if "--raw-prompt" in flags:
+        kwargs["raw_prompt"] = flags["--raw-prompt"]
     if "--parent" in flags:
         kwargs["parent_id"] = None if flags["--parent"] in ("-", "none", "") else flags["--parent"]
     if "--assignee" in flags:
