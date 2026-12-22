@@ -53,6 +53,14 @@ def _load_config():
     return _context.config or ChronixConfig.load_or_default()
 
 
+def _ensure_write_context(source_token: Optional[str] = None) -> Optional[dict[str, Any]]:
+    from chronix.mcp.tools_read import _ensure_context
+
+    if source_token is not None:
+        return _ensure_context([source_token])
+    return _ensure_context(require_all=True)
+
+
 def _resolve_write_source(source_token: Optional[str], config):
     """Resolve the target source for `add`, honoring a single configured source as default."""
     if source_token is not None:
@@ -150,6 +158,10 @@ def add_task(
 
 
 def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: Optional[str], config) -> dict[str, Any]:
+    context_error = _ensure_write_context(source_token)
+    if context_error is not None:
+        return context_error
+
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
         if not config.all_sources():
@@ -231,6 +243,10 @@ def update_task(
             return validation_error(f"Invalid track '{track}'. Valid: {', '.join(_VALID_TRACKS)}.", field="track")
         update.track = track
     if ref is not None:
+        context_error = _ensure_write_context(source_token)
+        if context_error is not None:
+            return context_error
+
         new_ref = "" if ref == "-" else ref
         if new_ref:
             conflict = _find_duplicate_ref_task(new_ref, task_id)
@@ -274,6 +290,10 @@ def set_duration(task_id: str, duration: str, source_token: Optional[str] = None
     parsed = parse_duration(duration)
     if parsed is None:
         return validation_error(f"Invalid duration '{duration}'. Use forms like 2h, 30m.", field="duration")
+
+    context_error = _ensure_write_context(source_token)
+    if context_error is not None:
+        return context_error
 
     task = _find_task_in_context(task_id)
     if task is not None and not task.completed:
@@ -350,6 +370,10 @@ def mark_done(task_id: str, source_token: Optional[str] = None) -> dict[str, Any
     If no work sessions exist and a scheduled calendar event is found, a
     session from the calendar start to now is recorded automatically.
     """
+    context_error = _ensure_write_context(source_token)
+    if context_error is not None:
+        return context_error
+
     config = _load_config()
     tz = _configured_tz(config)
     now = datetime.now(timezone.utc)
@@ -393,6 +417,10 @@ def pause_task(task_id: str, source_token: Optional[str] = None) -> dict[str, An
     a structured warning instead of pausing -- call `set_duration` to extend
     first, or `mark_done` to complete it instead.
     """
+    context_error = _ensure_write_context(source_token)
+    if context_error is not None:
+        return context_error
+
     task = _find_task_in_context(task_id)
     if task is None:
         return not_found_error("task", task_id)
@@ -444,6 +472,10 @@ def pause_task(task_id: str, source_token: Optional[str] = None) -> dict[str, An
 
 def resume_task(task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
     """Begin a new work session on a task, starting now."""
+    context_error = _ensure_write_context(source_token)
+    if context_error is not None:
+        return context_error
+
     task = _find_task_in_context(task_id)
     if task is None:
         return not_found_error("task", task_id)
@@ -470,6 +502,10 @@ def delete_task(task_id: str, source_token: Optional[str] = None) -> dict[str, A
         config = _load_config()
     except Exception as e:
         return command_error(f"Failed to load configuration: {e}")
+
+    context_error = _ensure_write_context(source_token)
+    if context_error is not None:
+        return context_error
 
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
@@ -514,9 +550,9 @@ def deadlines_apply(
         return validation_error("Specify exactly one of task_id, project_token, or all_projects=True.")
     if scopes_given > 1:
         return validation_error("Specify only one of task_id, project_token, or all_projects.")
-
-    if not _context.projects:
-        return validation_error("No projects loaded. Call sync first.")
+    context_error = _ensure_write_context(project_token)
+    if context_error is not None:
+        return context_error
 
     config = _load_config()
     project_name = None
