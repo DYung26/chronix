@@ -503,7 +503,7 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       const rpBox = el("detail-raw-prompt");
       if (node.raw_prompt) {
         rpBox.style.display = "block";
-        rpBox.textContent = "Raw prompt:\n" + node.raw_prompt;
+        rpBox.textContent = "Raw prompt:\\n" + node.raw_prompt;
       } else {
         rpBox.style.display = "none";
         rpBox.textContent = "";
