@@ -17,7 +17,12 @@ from chronix.cli.formatting import (
     print_warning,
 )
 from chronix.config import ChronixConfig
-from chronix.config.settings import TimeBlockConfig
+from chronix.config.settings import (
+    GoogleDocsSourceConfig,
+    LocalFileSourceConfig,
+    ProjectConfig,
+    TimeBlockConfig,
+)
 
 
 def config_init_command(args: list[str]) -> int:
@@ -193,14 +198,80 @@ def config_validate_command(args: list[str]) -> int:
         return 1
 
 
+def config_add_project_command(args: list[str]) -> int:
+    """Add a project to config.toml. Usage: config add-project <name> [--doc <id>] [--tab <root_tab_id>] [--project-tab <name>] [--file <path>]"""
+    if not args or args[0].startswith("-"):
+        print_error("Usage: config add-project <name> [--doc <id>] [--tab <root_tab_id>] [--project-tab <name>] [--file <path>]")
+        return 1
+
+    name = args[0].strip()
+    doc_id = None
+    tab_id = None
+    project_tab = None
+    file_path = None
+    i = 1
+    while i < len(args):
+        flag = args[i]
+        if flag in ("--doc", "--tab", "--project-tab", "--file") and i + 1 < len(args):
+            val = args[i + 1]
+            if flag == "--doc":
+                doc_id = val
+            elif flag == "--tab":
+                tab_id = val
+            elif flag == "--project-tab":
+                project_tab = val
+            elif flag == "--file":
+                file_path = val
+            i += 2
+        else:
+            print_error(f"Unknown or incomplete flag: {flag}")
+            return 1
+
+    config_path = ChronixConfig.get_default_path()
+    if not config_path.exists():
+        print_error(f"Configuration file not found: {config_path}")
+        return 1
+
+    try:
+        config = ChronixConfig.from_toml(config_path)
+        if any(p.name == name for p in config.projects):
+            print_error(f"Project '{name}' already exists in {config_path}")
+            return 1
+
+        if file_path:
+            source = LocalFileSourceConfig(file_path=file_path)
+        else:
+            effective_doc = doc_id or config.google_docs.default_project_document_id
+            if not effective_doc:
+                print_error(
+                    "No --doc provided and google_docs.default_project_document_id is not set in config.toml."
+                )
+                return 1
+            effective_project_tab = project_tab or (name if (tab_id or not doc_id) else None)
+            source = GoogleDocsSourceConfig(
+                document_id=effective_doc,
+                root_tab_id=tab_id,
+                project_tab=effective_project_tab,
+            )
+
+        config.projects.append(ProjectConfig(name=name, sources=[source]))
+        config.to_toml(config_path)
+        print_success(f"Added project '{name}' to {config_path}")
+        return 0
+    except Exception as e:
+        print_error(f"Failed to add project '{name}': {e}")
+        return 1
+
+
 def config_command(args: list[str]) -> int:
-    """Configuration management command dispatcher. Usage: config <init|show|path|validate|reload>"""
+    """Configuration management command dispatcher. Usage: config <init|show|path|validate|reload|add-project>"""
     subcommands = {
         "init": config_init_command,
         "show": config_show_command,
         "path": config_path_command,
         "validate": config_validate_command,
         "reload": config_reload_command,
+        "add-project": config_add_project_command,
     }
 
     if not args:
@@ -212,6 +283,7 @@ def config_command(args: list[str]) -> int:
         table.add_row("path", "Print configuration file path")
         table.add_row("validate", "Validate configuration syntax and schema")
         table.add_row("reload", "Reload config.toml into the live session")
+        table.add_row("add-project <name>", "Register a new project in config.toml (uses default_project_document_id if --doc omitted)")
         console.print(Panel(table, title="[ink.bold]config <subcommand>[/ink.bold]", title_align="left", border_style="#4c515d", box=box.ROUNDED))
         return 1
 
@@ -219,7 +291,7 @@ def config_command(args: list[str]) -> int:
     subargs = args[1:]
     if subcommand not in subcommands:
         print_error(f"Unknown config subcommand: '{subcommand}'")
-        console.print("[muted]Valid subcommands: init, show, path, validate, reload[/muted]")
+        console.print("[muted]Valid subcommands: init, show, path, validate, reload, add-project[/muted]")
         return 1
 
     return subcommands[subcommand](subargs)

@@ -238,6 +238,10 @@ class GoogleDocsConfig(BaseModel):
     auth_method: Literal["oauth", "service_account"] = Field(default="oauth")
     credentials_path: Optional[Path] = Field(default=None, description="Path to OAuth credentials or service account key")
     token_path: Optional[Path] = Field(default=None, description="Path to OAuth token cache")
+    default_project_document_id: Optional[str] = Field(
+        default=None,
+        description="Default shared Google Doc ID used when adding a new project tab without --doc",
+    )
 
     @field_validator("credentials_path", "token_path")
     @classmethod
