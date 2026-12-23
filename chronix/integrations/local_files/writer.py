@@ -4,9 +4,9 @@ from datetime import timezone
 from pathlib import Path
 from typing import Any
 
-from chronix.core.metadata import KEY_ID, parse_metadata
+from chronix.core.metadata import KEY_ID, KEY_REF, parse_metadata
 from chronix.core.models import Task, generate_task_id
-from chronix.core.writer import NewTask, TaskNotFoundError, TaskUpdate, TaskWriter
+from chronix.core.writer import DuplicateRefError, NewTask, TaskNotFoundError, TaskUpdate, TaskWriter
 from chronix.integrations.google_docs.writer import _apply_update_to_task_line, format_task_line
 from chronix.integrations.local_files.parser import _CHECKBOX_PATTERN, _SECTION_PATTERN
 
@@ -25,6 +25,7 @@ class LocalFileTaskWriter(TaskWriter):
     def create_task(self, document_id: str, task: NewTask) -> None:
         path = Path(document_id)
         lines = _read_lines(path)
+        _check_duplicate_ref_in_lines(lines, task.ref or task.extra.get(KEY_REF))
         task_line = f"- [ ] {format_task_line(task, self._tz)}"
         insert_at = _find_section_insertion_point(lines, task.tab)
         lines.insert(insert_at, task_line)
@@ -36,6 +37,8 @@ class LocalFileTaskWriter(TaskWriter):
         index = _find_task_line_index(lines, task_id)
         if index is None:
             raise TaskNotFoundError(task_id)
+
+        _check_duplicate_ref_in_lines(lines, update.metadata.get(KEY_REF), exclude_task_id=task_id)
 
         checked, current_text = _split_checkbox_line(lines[index])
         new_text = _apply_update_to_task_line(current_text, update, self._tz)
@@ -108,6 +111,35 @@ def _read_lines(path: Path) -> list[str]:
     if not path.is_file():
         raise FileNotFoundError(f"Local task file not found: {path}")
     return path.read_text(encoding="utf-8").splitlines()
+
+
+def _check_duplicate_ref_in_lines(
+    lines: list[str],
+    ref: str | None,
+    *,
+    exclude_task_id: str | None = None,
+) -> None:
+    normalized = ref.strip() if isinstance(ref, str) else ""
+    if not normalized:
+        return
+
+    for line in lines:
+        checked_and_text = _try_split_checkbox_line(line)
+        if checked_and_text is None:
+            continue
+        _, text = checked_and_text
+        if " ::: " not in text:
+            continue
+        title, meta_str = text.split(" ::: ", 1)
+        meta = parse_metadata(meta_str)
+        existing_ref = (meta.get(KEY_REF) or "").strip()
+        existing_id = meta.get(KEY_ID)
+        if existing_ref == normalized and (exclude_task_id is None or existing_id != exclude_task_id):
+            raise DuplicateRefError(
+                normalized,
+                existing_task_id=existing_id,
+                existing_title=title.strip(),
+            )
 
 
 def _write_lines(path: Path, lines: list[str]) -> None:

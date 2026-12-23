@@ -1667,7 +1667,11 @@ def add_command(args: list[str]) -> int:
         return 1
 
     from chronix.core.models import generate_task_id
-    from chronix.core.writer import NewTask
+    from chronix.core.writer import DuplicateRefError, NewTask
+
+    normalized_ref = ref.strip() or None if ref is not None else None
+    if not _validate_unique_ref_for_cli(normalized_ref, config):
+        return 1
 
     try:
         writer = _get_task_writer(tz, source_type=source.type, source=source)
@@ -1684,13 +1688,16 @@ def add_command(args: list[str]) -> int:
                 user_deadline=user_deadline,
                 mode=mode,
                 track=track,
-                ref=ref,
+                ref=normalized_ref,
                 depends=deps,
             ),
         )
         _resync_project_sources(source.project_name, config)
         print_success(f"Task added: {title} ({duration_str}) [id={task_id}]")
         return 0
+    except DuplicateRefError as e:
+        print_error(str(e))
+        return 1
     except Exception as e:
         print_error(f"Failed to add task: {e}")
         return 1
@@ -1784,6 +1791,12 @@ def _add_command_interactive() -> int:
         print_error(f"Invalid track '{track}'. Valid: auto, primary, secondary")
         return 1
 
+    from chronix.core.writer import DuplicateRefError
+
+    normalized_ref = result["ref"].strip() or None
+    if not _validate_unique_ref_for_cli(normalized_ref, config):
+        return 1
+
     try:
         writer = _get_task_writer(tz, source_type=source.type, source=source)
         task_id = generate_task_id()
@@ -1799,13 +1812,16 @@ def _add_command_interactive() -> int:
                 user_deadline=user_deadline,
                 mode=mode,
                 track=track,
-                ref=result["ref"].strip() or None,
+                ref=normalized_ref,
                 depends=result["deps"].strip() or None,
             ),
         )
         _resync_project_sources(source.project_name, config)
         print_success(f"Task added: {result['title']} [id={task_id}]")
         return 0
+    except DuplicateRefError as e:
+        print_error(str(e))
+        return 1
     except Exception as e:
         print_error(f"Failed to add task: {e}")
         return 1
@@ -2094,13 +2110,23 @@ def _reject_flag_as_task_id(task_id: str, usage: str) -> bool:
 
 
 def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -> int:
-    from chronix.core.writer import TaskNotFoundError
+    from chronix.core.metadata import KEY_REF
+    from chronix.core.writer import DuplicateRefError, TaskNotFoundError
     try:
         from chronix.config import ChronixConfig
         config = _context.config or ChronixConfig.load_or_default()
     except Exception as e:
         print_error(f"Failed to load configuration: {e}")
         return 1
+
+    if KEY_REF in update.metadata:
+        raw_ref = update.metadata[KEY_REF]
+        normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""
+        update.metadata[KEY_REF] = normalized_ref
+        if normalized_ref and not _validate_unique_ref_for_cli(
+            normalized_ref, config, exclude_task_id=task_id
+        ):
+            return 1
 
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
@@ -2117,6 +2143,9 @@ def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -
         writer.update_task(source.source_id, task_id, update)
         _resync_project_sources(source.project_name, config)
         return 0
+    except DuplicateRefError as e:
+        print_error(str(e))
+        return 1
     except TaskNotFoundError:
         print_error(f"No task with id='{task_id}' found.")
         return 1
@@ -2125,21 +2154,54 @@ def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -
         return 1
 
 
-def _find_duplicate_ref_task(ref_value: str, task_id: str) -> Optional[Task]:
-    """Return another task already using ref_value, if any (excluding task_id itself).
-
-    Only checks tasks visible in the current in-memory context, so this is a
-    best-effort, fail-fast check ahead of the authoritative validation that
-    DependencyValidator performs across the full backlog at scheduling time.
-    """
-    if not _context.projects:
+def _find_duplicate_ref_task(ref_value: str, task_id: Optional[str] = None) -> Optional[Task]:
+    """Return another task already using ref_value, if any (excluding task_id itself)."""
+    normalized = ref_value.strip()
+    if not normalized or not _context.projects:
         return None
     aggregator = TaskAggregator()
     for agg_task in aggregator.aggregate(_context.projects):
         t = agg_task.task
-        if t.ref == ref_value and t.id != task_id:
+        if t.ref and t.ref.strip() == normalized and (task_id is None or t.id != task_id):
             return t
     return None
+
+
+def _ensure_full_context_for_ref_check(config) -> bool:
+    """Ensure every configured project is loaded in `_context.projects` before ref validation."""
+    configured_names = {p.name for p in config.projects if p.sources}
+    loaded_names = {p.project_context.project_id for p in _context.projects}
+    if configured_names and not configured_names.issubset(loaded_names):
+        rc = sync_command([])
+        loaded_names = {p.project_context.project_id for p in _context.projects}
+        if rc != 0 or not configured_names.issubset(loaded_names):
+            print_error("Cannot verify ref uniqueness because full project sync failed.")
+            return False
+    return True
+
+
+def _validate_unique_ref_for_cli(
+    ref_value: Optional[str],
+    config,
+    *,
+    exclude_task_id: Optional[str] = None,
+) -> bool:
+    """Validate that ref_value is globally unique across all configured projects."""
+    normalized = (ref_value or "").strip()
+    if not normalized:
+        return True
+    if not _ensure_full_context_for_ref_check(config):
+        return False
+    conflict = _find_duplicate_ref_task(normalized, exclude_task_id)
+    if conflict is not None:
+        project_name = _find_project_for_task(conflict.id) if conflict.id else None
+        location = f" in project '{project_name}'" if project_name else ""
+        print_error(
+            f"Duplicate ref '{normalized}': already used by task "
+            f"'{conflict.title}' (id={conflict.id}){location}."
+        )
+        return False
+    return True
 
 
 def _update_command_interactive(task_id: str, doc_token: Optional[str] = None) -> int:
@@ -2210,12 +2272,7 @@ def _update_command_interactive(task_id: str, doc_token: Optional[str] = None) -
 
     new_ref = result["ref"].strip() or None
     if new_ref and new_ref != task.ref:
-        conflict = _find_duplicate_ref_task(new_ref, task_id)
-        if conflict is not None:
-            print_error(
-                f"Duplicate ref '{new_ref}': already used by task "
-                f"'{conflict.title}' (id={conflict.id})."
-            )
+        if not _validate_unique_ref_for_cli(new_ref, config, exclude_task_id=task_id):
             return 1
 
     update = TaskUpdate(
@@ -2392,15 +2449,11 @@ def update_command(args: list[str]) -> int:
         console.print(f"[dim]{usage}[/dim]")
         return 1
 
-    new_ref = update.metadata.get(KEY_REF)
-    if new_ref:
-        conflict = _find_duplicate_ref_task(new_ref, task_id)
-        if conflict is not None:
-            print_error(
-                f"Duplicate ref '{new_ref}': already used by task "
-                f"'{conflict.title}' (id={conflict.id})."
-            )
-            return 1
+    new_ref = (update.metadata.get(KEY_REF) or "").strip()
+    if KEY_REF in update.metadata:
+        update.metadata[KEY_REF] = new_ref
+    if new_ref and not _validate_unique_ref_for_cli(new_ref, config, exclude_task_id=task_id):
+        return 1
 
     rc = _run_task_update(task_id, update, doc_token)
     if rc == 0:

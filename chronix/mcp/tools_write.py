@@ -19,6 +19,7 @@ from chronix.cli.commands import (
     _configured_tz,
     _context,
     _find_duplicate_ref_task,
+    _find_project_for_task,
     _find_task_in_context,
     _get_calendar_task_start,
     _get_task_writer,
@@ -40,8 +41,14 @@ from chronix.core.metadata import (
     serialize_sessions,
 )
 from chronix.core.todo import TaskParser
-from chronix.core.writer import NewTask, TaskNotFoundError, TaskUpdate
-from chronix.mcp.errors import command_error, missing_fields_error, not_found_error, validation_error
+from chronix.core.writer import DuplicateRefError, NewTask, TaskNotFoundError, TaskUpdate
+from chronix.mcp.errors import (
+    command_error,
+    duplicate_ref_error,
+    missing_fields_error,
+    not_found_error,
+    validation_error,
+)
 from chronix.mcp.serializers import serialize_task
 
 _VALID_MODES = TaskParser.VALID_MODES
@@ -67,6 +74,31 @@ def _resolve_write_source(source_token: Optional[str], config):
         return config.resolve_source(source_token)
     all_sources = config.all_sources()
     return all_sources[0] if len(all_sources) == 1 else None
+
+
+def _check_duplicate_ref(
+    ref_value: Optional[str],
+    exclude_task_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Ensure ``ref_value`` is unique across every configured project."""
+    normalized = (ref_value or "").strip()
+    if not normalized:
+        return None
+
+    context_error = _ensure_write_context(None)
+    if context_error is not None:
+        return context_error
+
+    conflict = _find_duplicate_ref_task(normalized, exclude_task_id)
+    if conflict is not None:
+        project_name = _find_project_for_task(conflict.id) if conflict.id else None
+        return duplicate_ref_error(
+            normalized,
+            conflict.id,
+            conflict.title,
+            existing_project=project_name,
+        )
+    return None
 
 
 def add_task(
@@ -131,6 +163,12 @@ def add_task(
             }],
         )
 
+    normalized_ref = ref.strip() or None if ref is not None else None
+    if normalized_ref:
+        dup_error = _check_duplicate_ref(normalized_ref, None)
+        if dup_error is not None:
+            return dup_error
+
     try:
         writer = _get_task_writer(tz, source_type=source.type, source=source)
         task_id = generate_task_id()
@@ -146,11 +184,18 @@ def add_task(
                 user_deadline=parsed_user_deadline,
                 mode=mode,
                 track=track,
-                ref=ref,
+                ref=normalized_ref,
                 depends=depends,
             ),
         )
         _resync_project_sources(source.project_name, config)
+    except DuplicateRefError as e:
+        return duplicate_ref_error(
+            e.ref,
+            e.existing_task_id,
+            e.existing_title,
+            existing_project=e.existing_project or source.project_name,
+        )
     except Exception as e:
         return command_error(f"Failed to add task: {e}")
 
@@ -178,6 +223,13 @@ def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: 
         writer = _get_task_writer(_configured_tz(config), source_type=source.type, source=source)
         writer.update_task(source.source_id, task_id, update)
         _resync_project_sources(source.project_name, config)
+    except DuplicateRefError as e:
+        return duplicate_ref_error(
+            e.ref,
+            e.existing_task_id,
+            e.existing_title,
+            existing_project=e.existing_project or source.project_name,
+        )
     except TaskNotFoundError:
         return not_found_error("task", task_id)
     except Exception as e:
@@ -243,25 +295,22 @@ def update_task(
             return validation_error(f"Invalid track '{track}'. Valid: {', '.join(_VALID_TRACKS)}.", field="track")
         update.track = track
     if ref is not None:
-        context_error = _ensure_write_context(source_token)
-        if context_error is not None:
-            return context_error
-
-        new_ref = "" if ref == "-" else ref
-        if new_ref:
-            conflict = _find_duplicate_ref_task(new_ref, task_id)
-            if conflict is not None:
-                return validation_error(
-                    f"Duplicate ref '{new_ref}': already used by task '{conflict.title}' (id={conflict.id}).",
-                    field="ref",
-                )
-        update.metadata[KEY_REF] = new_ref
+        update.metadata[KEY_REF] = "" if ref == "-" else ref.strip()
     if depends is not None:
         update.metadata[KEY_DEPENDS] = "" if depends == "-" else depends
     if metadata:
         update.metadata.update(metadata)
     if metadata_remove:
         update.metadata_remove.extend(metadata_remove)
+
+    if KEY_REF in update.metadata:
+        raw_ref = update.metadata[KEY_REF]
+        normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""
+        update.metadata[KEY_REF] = normalized_ref
+        if normalized_ref:
+            dup_error = _check_duplicate_ref(normalized_ref, task_id)
+            if dup_error is not None:
+                return dup_error
 
     if not any([
         update.title, update.duration, update.has_description_change(),
@@ -359,8 +408,18 @@ def set_metadata(
             "set_metadata",
             [{"field": "metadata or remove_keys", "description": "Provide at least one metadata key=value pair to set, or a key to remove."}],
         )
+    metadata_copy = dict(metadata) if metadata else {}
+    if KEY_REF in metadata_copy:
+        raw_ref = metadata_copy[KEY_REF]
+        normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""
+        metadata_copy[KEY_REF] = normalized_ref
+        if normalized_ref:
+            dup_error = _check_duplicate_ref(normalized_ref, task_id)
+            if dup_error is not None:
+                return dup_error
+
     config = _load_config()
-    update = TaskUpdate(metadata=metadata or {}, metadata_remove=remove_keys or [])
+    update = TaskUpdate(metadata=metadata_copy, metadata_remove=remove_keys or [])
     return _apply_update("set_metadata", task_id, update, source_token, config)
 
 
