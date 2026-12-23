@@ -161,10 +161,6 @@ class Task(BaseModel):
         actually left rather than their full original estimate.
 
         Floors at zero once logged sessions meet or exceed the estimate.
-        `pause` and `duration` both enforce that an incomplete task's
-        estimated_duration stays ahead of its logged time, so this state
-        should be transient in practice rather than something the scheduler
-        needs to carry indefinitely.
         """
         return max(self.estimated_duration - self.compute_actual_duration(), timedelta())
 
