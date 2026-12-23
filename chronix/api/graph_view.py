@@ -276,6 +276,7 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
             <input name="assignee" placeholder="Assignee (e.g. human, agent)" />
           </div>
           <textarea name="plan" rows="2" placeholder="Initial markdown plan..."></textarea>
+          <textarea name="raw_prompt" rows="2" placeholder="Raw human prompt (optional)..."></textarea>
           <button type="submit">Add Node</button>
         </form>
       </div>
@@ -292,6 +293,7 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
           <div class="meta-grid" id="detail-meta"></div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Current Plan</div>
           <div class="plan-box" id="detail-plan"></div>
+          <div class="plan-box" id="detail-raw-prompt" style="display:none;margin-top:8px;"></div>
         </div>
 
         <div class="card">
@@ -310,6 +312,7 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
             </div>
             <input name="title" id="upd-title" placeholder="Title" />
             <textarea name="plan" id="upd-plan" rows="3" placeholder="Updated plan..."></textarea>
+            <textarea name="raw_prompt" id="upd-raw-prompt" rows="2" placeholder="Raw human prompt..."></textarea>
             <input name="reason" id="upd-reason" placeholder="Reason for evolution (e.g. split after spike)" />
             <div style="display:flex;gap:8px;">
               <button type="submit">Save Update</button>
@@ -497,10 +500,19 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
         `<div>Root task: <strong>${node.root_task_id || "-"}</strong></div>`;
 
       el("detail-plan").textContent = node.plan || "(no plan yet)";
+      const rpBox = el("detail-raw-prompt");
+      if (node.raw_prompt) {
+        rpBox.style.display = "block";
+        rpBox.textContent = "Raw prompt:\n" + node.raw_prompt;
+      } else {
+        rpBox.style.display = "none";
+        rpBox.textContent = "";
+      }
       el("upd-status").value = node.status;
       el("upd-title").value = node.title;
       el("upd-assignee").value = node.assignee || "";
       el("upd-plan").value = node.plan || "";
+      el("upd-raw-prompt").value = node.raw_prompt || "";
       el("upd-reason").value = "";
 
       const histEl = el("detail-history");
@@ -535,6 +547,7 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       depends_on: depsRaw ? depsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
       assignee: fd.get("assignee").toString().trim() || null,
       plan: fd.get("plan").toString(),
+      raw_prompt: fd.get("raw_prompt").toString(),
     };
     try {
       const res = await api("/api/graph/nodes", {
@@ -559,6 +572,7 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       status: el("upd-status").value,
       assignee: el("upd-assignee").value.trim() || null,
       plan: el("upd-plan").value,
+      raw_prompt: el("upd-raw-prompt").value,
       reason: el("upd-reason").value.trim(),
     };
     try {
