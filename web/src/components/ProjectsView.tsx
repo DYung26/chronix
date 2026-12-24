@@ -87,8 +87,8 @@ export function ProjectsView({
 
     let priority: number | undefined;
     if (priorityInput.trim()) {
-      const parsed = Number.parseInt(priorityInput.trim(), 10);
-      if (!Number.isFinite(parsed) || parsed < 1) {
+      const parsed = Number(priorityInput.trim());
+      if (!Number.isInteger(parsed) || parsed < 1) {
         setCreateError("Priority must be a positive integer.");
         return;
       }
