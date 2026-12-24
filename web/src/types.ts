@@ -298,8 +298,20 @@ export interface ConfigResponse {
   default_task_duration_minutes: number;
   work_windows: Array<{ start_time: string; end_time: string }>;
   auth_method: string;
+  default_project_document_id?: string | null;
   startup_commands: string[][];
   raw_toml: string;
+}
+
+export interface CreatedProjectInfo {
+  name: string;
+  mode: "tab" | "new_doc";
+  source: "google_docs";
+  document_id: string;
+  tab_id: string | null;
+  project_tab: string | null;
+  priority: number | null;
+  config_path: string;
 }
 
 export interface DeadlinePreviewItem {

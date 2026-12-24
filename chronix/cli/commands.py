@@ -1214,11 +1214,87 @@ def projects_command(args: list[str]) -> int:
         return 1
 
 
+def project_create_command(args: list[str]) -> int:
+    """
+    Create a new Chronix project in Google Docs and persist it to config.toml.
+
+    Usage: project create <name> [--new-doc] [--document-id <id>] [--doc <id>] [--priority <N>]
+    """
+    usage = "Usage: project create <name> [--new-doc] [--document-id <id>] [--doc <id>] [--priority <N>]"
+    if not args or args[0] in ("-h", "--help"):
+        console.print(f"[muted]{usage}[/muted]")
+        return 0 if args and args[0] in ("-h", "--help") else 1
+
+    new_doc = False
+    document_id: Optional[str] = None
+    priority: Optional[int] = None
+    positional: list[str] = []
+
+    i = 0
+    while i < len(args):
+        flag = args[i]
+        if flag == "--new-doc":
+            new_doc = True
+            i += 1
+        elif flag in ("--document-id", "--doc") and i + 1 < len(args):
+            document_id = args[i + 1]
+            i += 2
+        elif flag == "--priority" and i + 1 < len(args):
+            try:
+                priority = int(args[i + 1])
+            except ValueError:
+                print_error(f"Invalid priority: '{args[i + 1]}' (expected positive integer)")
+                return 1
+            i += 2
+        elif flag.startswith("-"):
+            print_error(f"Unknown or incomplete flag: {flag}")
+            return 1
+        else:
+            positional.append(flag)
+            i += 1
+
+    if len(positional) != 1:
+        print_error(usage)
+        return 1
+
+    name = positional[0].strip()
+    from chronix.core.project_creation import ProjectCreationError, create_project
+
+    try:
+        google_client = _context.google_client if _context.google_client is not None else None
+        result = create_project(
+            name,
+            new_doc=new_doc,
+            document_id=document_id,
+            priority=priority,
+            google_client=google_client,
+            interactive_auth=True,
+        )
+    except ProjectCreationError as e:
+        print_error(str(e))
+        return 1
+
+    _context.config = result.config
+    if result.mode == "tab":
+        print_success(
+            f"Created project '{result.name}' as tab '{result.tab_id}' in document '{result.document_id}' "
+            f"and saved to {result.config_path}"
+        )
+    else:
+        print_success(
+            f"Created project '{result.name}' with new Google Doc '{result.document_id}' "
+            f"and saved to {result.config_path}"
+        )
+    return 0
+
+
 def project_command(args: list[str]) -> int:
     """
-    Project command: Show a project's task list, paginated.
+    Project command: Show a project's task list, paginated, or create a new project.
 
-    Usage: project <name> [--page N] [--per-page N] [--status incomplete|complete|all]
+    Usage:
+      project <name> [--page N] [--per-page N] [--status incomplete|complete|all]
+      project create <name> [--new-doc] [--document-id <id>] [--priority <N>]
 
     Defaults to incomplete tasks, 20 per page. Shows tasks aggregated across
     all of the project's sources (see chronix.core.aggregation.TaskAggregator),
@@ -1227,10 +1303,13 @@ def project_command(args: list[str]) -> int:
     startup; one-shot mode syncs it automatically before running this
     command).
     """
+    if args and args[0] == "create":
+        return project_create_command(args[1:])
+
     DEFAULT_PER_PAGE = 20
     VALID_STATUS = ("incomplete", "complete", "all")
 
-    usage = "Usage: project <name> [--page N] [--per-page N] [--status incomplete|complete|all]"
+    usage = "Usage: project <name> [--page N] [--per-page N] [--status incomplete|complete|all] | project create <name> [--new-doc] [--document-id <id>]"
 
     page = 1
     per_page = DEFAULT_PER_PAGE

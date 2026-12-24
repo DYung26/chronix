@@ -891,6 +891,100 @@ class WebAppService:
                 "ok": True,
                 "projects": projects_out,
                 "sync_conflicts": _serialize_sync_conflicts(aggregator),
+                "default_project_document_id": config.google_docs.default_project_document_id,
+            }
+
+    def create_project(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if self.demo_mode:
+                return {
+                    "ok": False,
+                    "error": "demo_mode",
+                    "message": "Project creation is disabled in demo mode. Run `chronix web` without --demo to create real Google Docs projects.",
+                }
+
+            name = payload.get("name")
+            if not isinstance(name, str) or not name.strip():
+                return {
+                    "ok": False,
+                    "error": "validation_error",
+                    "message": "Project name is required.",
+                }
+
+            mode_raw = payload.get("mode")
+            if mode_raw is not None:
+                if not isinstance(mode_raw, str) or mode_raw not in ("tab", "new_doc"):
+                    return {
+                        "ok": False,
+                        "error": "validation_error",
+                        "message": "mode must be 'tab' or 'new_doc'.",
+                    }
+                new_doc = mode_raw == "new_doc"
+                require_tab = mode_raw == "tab"
+            else:
+                new_doc = bool(payload.get("new_doc", False))
+                require_tab = False
+
+            document_id = payload.get("document_id")
+            if document_id is not None and not isinstance(document_id, str):
+                return {
+                    "ok": False,
+                    "error": "validation_error",
+                    "message": "document_id must be a string.",
+                }
+
+            priority = payload.get("priority")
+            if priority == "":
+                priority = None
+            elif priority is not None:
+                if isinstance(priority, bool):
+                    return {
+                        "ok": False,
+                        "error": "validation_error",
+                        "message": "priority must be a positive integer.",
+                    }
+                if isinstance(priority, int):
+                    pass
+                elif isinstance(priority, str):
+                    stripped_priority = priority.strip()
+                    if not stripped_priority.isdigit():
+                        return {
+                            "ok": False,
+                            "error": "validation_error",
+                            "message": "priority must be a positive integer.",
+                        }
+                    priority = int(stripped_priority)
+                else:
+                    return {
+                        "ok": False,
+                        "error": "validation_error",
+                        "message": "priority must be a positive integer.",
+                    }
+
+            from chronix.core.project_creation import ProjectCreationError, create_project
+
+            try:
+                google_client = _context.google_client if _context.google_client is not None else None
+                result = create_project(
+                    name,
+                    new_doc=new_doc,
+                    require_tab=require_tab,
+                    document_id=document_id,
+                    priority=priority,
+                    google_client=google_client,
+                    interactive_auth=False,
+                )
+            except ProjectCreationError as exc:
+                return {
+                    "ok": False,
+                    "error": exc.error_code,
+                    "message": str(exc),
+                }
+
+            _context.config = result.config
+            return {
+                "ok": True,
+                "project": result.to_dict(),
             }
 
     def list_project_tabs(self, project_name: str) -> dict[str, Any]:
@@ -1212,6 +1306,7 @@ class WebAppService:
                     for w in config.scheduling.effective_work_windows()
                 ],
                 "auth_method": config.google_docs.auth_method,
+                "default_project_document_id": config.google_docs.default_project_document_id,
                 "startup_commands": config.startup.commands,
                 "raw_toml": raw_toml,
             }

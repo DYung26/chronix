@@ -60,6 +60,7 @@ export function App() {
   const [status, setStatus] = useState<StatusResponse | null>(null);
   const [today, setToday] = useState<TodayResponse | null>(null);
   const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [defaultProjectDocumentId, setDefaultProjectDocumentId] = useState<string | null>(null);
   const [conflicts, setConflicts] = useState<SyncConflict[]>([]);
   const [blocksData, setBlocksData] = useState<BlocksResponse | null>(null);
 
@@ -140,6 +141,7 @@ export function App() {
       setStatus(statusRes);
       setToday(todayRes);
       setProjects(projRes.projects);
+      setDefaultProjectDocumentId(projRes.default_project_document_id ?? null);
       setConflicts(projRes.sync_conflicts || []);
       setBlocksData(blocksRes);
     } catch (err) {
@@ -511,8 +513,10 @@ export function App() {
             <ProjectsView
               projects={projects}
               conflicts={conflicts}
+              defaultProjectDocumentId={defaultProjectDocumentId}
               onSyncProject={(name) => handleSync([name])}
               onSyncAll={() => handleSync()}
+              onProjectCreated={bumpRefresh}
               onViewProjectTasks={(name) => {
                 setBacklogProject(name);
                 setView("backlog");

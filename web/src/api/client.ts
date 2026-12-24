@@ -1,6 +1,7 @@
 import type {
   BlocksResponse,
   ConfigResponse,
+  CreatedProjectInfo,
   DeadlinePreviewItem,
   GraphNode,
   GraphNodeStatus,
@@ -186,9 +187,24 @@ export const api = {
     }>("/api/v1/tasks/pause-all", { method: "POST", body: "{}" }),
 
   listProjects: () =>
-    request<{ ok: boolean; projects: ProjectInfo[]; sync_conflicts: SyncConflict[] }>(
-      "/api/v1/projects"
-    ),
+    request<{
+      ok: boolean;
+      projects: ProjectInfo[];
+      sync_conflicts: SyncConflict[];
+      default_project_document_id?: string | null;
+    }>("/api/v1/projects"),
+
+  createProject: (payload: {
+    name: string;
+    mode?: "tab" | "new_doc";
+    new_doc?: boolean;
+    document_id?: string;
+    priority?: number;
+  }) =>
+    request<{ ok: boolean; project: CreatedProjectInfo }>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
 
   listProjectTabs: (projectName: string) =>
     request<{
