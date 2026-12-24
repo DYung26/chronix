@@ -943,9 +943,18 @@ class WebAppService:
                         "error": "validation_error",
                         "message": "priority must be a positive integer.",
                     }
-                try:
-                    priority = int(priority)
-                except (TypeError, ValueError):
+                if isinstance(priority, int):
+                    pass
+                elif isinstance(priority, str):
+                    stripped_priority = priority.strip()
+                    if not stripped_priority.isdigit():
+                        return {
+                            "ok": False,
+                            "error": "validation_error",
+                            "message": "priority must be a positive integer.",
+                        }
+                    priority = int(stripped_priority)
+                else:
                     return {
                         "ok": False,
                         "error": "validation_error",

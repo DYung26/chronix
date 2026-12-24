@@ -273,6 +273,17 @@ def test_create_project_validation_errors(tmp_path: Path):
         create_project("X", require_tab=True, config_path=cfg_path, google_client=client)
     assert exc3.value.error_code == "validation_error"
 
+    # Reserved excluded tab title ("todo" in any casing) rejected before API call
+    ChronixConfig(
+        google_docs=GoogleDocsConfig(default_project_document_id="shared-doc-reserved")
+    ).to_toml(cfg_path)
+    service_reserved = _make_mock_docs_service()
+    client_reserved = _make_mock_client(service_reserved)
+    with pytest.raises(ProjectCreationError) as exc4:
+        create_project("TODO", config_path=cfg_path, google_client=client_reserved)
+    assert exc4.value.error_code == "validation_error"
+    service_reserved.documents.return_value.batchUpdate.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # CLI invocation tests
@@ -397,6 +408,15 @@ def test_dashboard_api_post_projects_tab_and_new_doc(tmp_path: Path, monkeypatch
         )
         assert status_bad == 400
         assert body_bad["ok"] is False
+
+        # Fractional priority returns 400 instead of truncating
+        status_frac, body_frac = _post_json(
+            f"{base_url}/api/projects",
+            {"name": "FracProj", "mode": "new_doc", "priority": 1.9},
+        )
+        assert status_frac == 400
+        assert body_frac["ok"] is False
+        assert body_frac["error"] == "validation_error"
 
         # GET /api/v1/projects exposes default_project_document_id
         with urlopen(f"{base_url}/api/v1/projects") as resp:

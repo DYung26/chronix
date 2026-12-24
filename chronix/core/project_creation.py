@@ -11,6 +11,7 @@ from chronix.config.settings import (
     GoogleDocsSourceConfig,
     ProjectConfig,
 )
+from chronix.core.todo import EXCLUDED_TAB_TITLES
 from chronix.integrations.google_docs.client import GoogleDocsClient
 
 
@@ -141,6 +142,14 @@ def create_project(
             )
         else:
             mode = "new_doc"
+
+    if mode == "tab" and clean_name.lower() in EXCLUDED_TAB_TITLES:
+        reserved = ", ".join(sorted(EXCLUDED_TAB_TITLES))
+        raise ProjectCreationError(
+            f"Project name '{clean_name}' is reserved for excluded Google Docs tabs ({reserved}). "
+            "Choose a different name or create a standalone document with --new-doc.",
+            error_code="validation_error",
+        )
 
     try:
         client = google_client if google_client is not None else GoogleDocsClient()
