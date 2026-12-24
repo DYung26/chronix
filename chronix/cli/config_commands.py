@@ -199,9 +199,12 @@ def config_validate_command(args: list[str]) -> int:
 
 
 def config_add_project_command(args: list[str]) -> int:
-    """Add a project to config.toml. Usage: config add-project <name> [--doc <id>] [--tab <root_tab_id>] [--project-tab <name>] [--file <path>]"""
+    """Add a project to config.toml. Usage: config add-project <name> [--doc <id>] [--tab <root_tab_id>] [--project-tab <name>] [--file <path>] [--create-doc | --create-tab]"""
     if not args or args[0].startswith("-"):
-        print_error("Usage: config add-project <name> [--doc <id>] [--tab <root_tab_id>] [--project-tab <name>] [--file <path>]")
+        print_error(
+            "Usage: config add-project <name> [--doc <id>] [--tab <root_tab_id>] "
+            "[--project-tab <name>] [--file <path>] [--create-doc | --create-tab]"
+        )
         return 1
 
     name = args[0].strip()
@@ -209,12 +212,20 @@ def config_add_project_command(args: list[str]) -> int:
     tab_id = None
     project_tab = None
     file_path = None
+    create_doc = False
+    create_tab = False
     i = 1
     while i < len(args):
         flag = args[i]
-        if flag in ("--doc", "--tab", "--project-tab", "--file") and i + 1 < len(args):
+        if flag == "--create-doc":
+            create_doc = True
+            i += 1
+        elif flag == "--create-tab":
+            create_tab = True
+            i += 1
+        elif flag in ("--doc", "--document-id", "--tab", "--project-tab", "--file") and i + 1 < len(args):
             val = args[i + 1]
-            if flag == "--doc":
+            if flag in ("--doc", "--document-id"):
                 doc_id = val
             elif flag == "--tab":
                 tab_id = val
@@ -227,7 +238,45 @@ def config_add_project_command(args: list[str]) -> int:
             print_error(f"Unknown or incomplete flag: {flag}")
             return 1
 
+    if create_doc and create_tab:
+        print_error("Cannot specify both --create-doc and --create-tab.")
+        return 1
+
+    if (create_doc or create_tab) and file_path:
+        print_error("Cannot combine --file with --create-doc or --create-tab.")
+        return 1
+
     config_path = ChronixConfig.get_default_path()
+
+    if create_doc or create_tab:
+        from chronix.cli.commands import _context
+        from chronix.core.project_creation import ProjectCreationError, create_project
+
+        try:
+            result = create_project(
+                name,
+                new_doc=create_doc,
+                require_tab=create_tab,
+                document_id=doc_id,
+                config_path=config_path,
+                google_client=_context.google_client if _context.google_client is not None else None,
+                interactive_auth=True,
+            )
+        except ProjectCreationError as e:
+            print_error(str(e))
+            return 1
+
+        _context.config = result.config
+        if result.mode == "tab":
+            print_success(
+                f"Created tab '{result.tab_id}' in document '{result.document_id}' and added project '{name}' to {config_path}"
+            )
+        else:
+            print_success(
+                f"Created Google Doc '{result.document_id}' and added project '{name}' to {config_path}"
+            )
+        return 0
+
     if not config_path.exists():
         print_error(f"Configuration file not found: {config_path}")
         return 1

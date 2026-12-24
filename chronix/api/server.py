@@ -48,7 +48,7 @@ def _status_for_result(result: dict[str, Any], default_ok: int = 200) -> int:
         return 404
     if err in ("validation_error", "missing_fields"):
         return 400
-    if err in ("would_exceed_estimate", "demo_mode"):
+    if err in ("would_exceed_estimate", "demo_mode", "already_exists"):
         return 409
     if err == "auth_error":
         return 401
@@ -510,6 +510,11 @@ def make_handler(
                     projects = body.get("projects")
                     res = service.sync(project_tokens=projects if projects else None)
                     self._send_json(_status_for_result(res), res)
+                    return
+
+                if path in ("/api/projects", "/api/v1/projects"):
+                    res = service.create_project(body)
+                    self._send_json(_status_for_result(res, default_ok=201), res)
                     return
 
                 if path == "/api/v1/tasks/pause-all":

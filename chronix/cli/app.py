@@ -404,7 +404,7 @@ class ChronixShell:
                 raise ValueError(f"Unknown source or project: '{doc_token}'")
             sync_command([project_name])
         elif command_name in _SINGLE_PROJECT_COMMANDS:
-            if args and not args[0].startswith("--"):
+            if args and not args[0].startswith("--") and args[0] != "create":
                 sync_command([args[0]])
 
 
