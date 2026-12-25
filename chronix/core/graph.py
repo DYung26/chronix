@@ -590,8 +590,13 @@ class TaskGraphStore:
                 not isinstance(v, _UnsetType)
                 for v in (delegation_mode, orchestration_provider, orchestration_id, assigned_agent)
             )
+            actor_or_delegation_touched = delegation_touched or not isinstance(assignee, _UnsetType)
+            transitioning_to_done = current["status"] != "done" and resulting_status == "done"
+
             try:
-                if resulting_status == "done":
+                if transitioning_to_done or (
+                    resulting_status == "done" and actor_or_delegation_touched
+                ):
                     (
                         clean_mode,
                         clean_provider,

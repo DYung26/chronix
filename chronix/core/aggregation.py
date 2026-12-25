@@ -118,6 +118,10 @@ _CONFLICT_COMPARISON_FIELDS = (
     "depends_on",
     "execution_mode",
     "track",
+    "delegation_mode",
+    "orchestration_provider",
+    "orchestration_id",
+    "assigned_agent",
 )
 
 

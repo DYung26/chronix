@@ -74,6 +74,12 @@ def make_handler(
     ui_dir = (static_dir if static_dir is not None else DEFAULT_STATIC_DIR).resolve()
     store_holder: dict[str, Optional[TaskGraphStore]] = {"store": graph_store}
 
+    def _get_graph_providers():
+        try:
+            return service._config().get_orchestration_providers()
+        except Exception:
+            return None
+
     def _get_graph_store() -> TaskGraphStore:
         if store_holder["store"] is None:
             store_holder["store"] = TaskGraphStore()
@@ -501,6 +507,7 @@ def make_handler(
                             assigned_agent=body.get("assigned_agent") or None,
                             actor=body.get("actor") or "user",
                             reason=body.get("reason") or "created",
+                            providers=_get_graph_providers(),
                         )
                         self._send_json(
                             201,
@@ -741,6 +748,7 @@ def make_handler(
                             root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
                             reason=body.get("reason") or "",
                             actor=body.get("actor") or "user",
+                            providers=_get_graph_providers(),
                         )
                         self._send_json(200, {"ok": True, "node": node}, methods="GET, POST, PATCH, OPTIONS")
                     except NodeNotFoundError as exc:

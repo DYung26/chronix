@@ -307,6 +307,10 @@ def update_task(
         for v in (delegation_mode, orchestration_provider, orchestration_id, assigned_agent)
     )
     if delegation_touched:
+        context_error = _ensure_write_context(source_token)
+        if context_error is not None:
+            return context_error
+
         existing = _find_task_in_context(task_id)
         cur_mode = existing.delegation_mode if existing else None
         cur_provider = existing.orchestration_provider if existing else None

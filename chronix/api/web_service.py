@@ -271,6 +271,10 @@ def _serialize_sync_conflicts(aggregator: TaskAggregator) -> list[dict[str, Any]
                 "depends_on",
                 "execution_mode",
                 "track",
+                "delegation_mode",
+                "orchestration_provider",
+                "orchestration_id",
+                "assigned_agent",
             )
             first = versions[0]["task"]
             for key in compare_keys:

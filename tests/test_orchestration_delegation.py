@@ -499,3 +499,196 @@ def test_cli_mcp_and_http_graph_delegation_and_done_enforcement(tmp_path: Path, 
         assert status == 200
         assert patched["node"]["status"] == "done"
         assert patched["node"]["delegation_mode"] == "internal_subagent"
+
+
+# ---------------------------------------------------------------------------
+# 4. Regression tests for Codex review findings
+# ---------------------------------------------------------------------------
+
+
+def test_http_graph_mutations_respect_configured_providers(tmp_path: Path, monkeypatch):
+    cfg = ChronixConfig(
+        orchestration_providers=[
+            OrchestrationProviderConfig(name="disabled-prov", kind="http", enabled=False),
+            OrchestrationProviderConfig(
+                name="relaxed-prov",
+                kind="cli",
+                requires_orchestration_id=False,
+                requires_assigned_agent=True,
+            ),
+        ]
+    )
+    monkeypatch.setattr(_context, "config", cfg)
+    svc = WebAppService()
+    store = TaskGraphStore(tmp_path / "providers_http.db")
+
+    with _api_server(store, web_service=svc) as base_url:
+        # Disabled provider rejected on POST
+        with pytest.raises(HTTPError) as err_dis:
+            _http_json(
+                f"{base_url}/api/graph/nodes",
+                method="POST",
+                body={
+                    "title": "Blocked by disabled provider",
+                    "delegation_mode": "provider_agent",
+                    "orchestration_provider": "disabled-prov",
+                    "orchestration_id": "orch-1",
+                    "assigned_agent": "agent-1",
+                },
+            )
+        assert err_dis.value.code == 400
+
+        # Relaxed provider without orchestration_id accepted on POST and PATCH done
+        status, created = _http_json(
+            f"{base_url}/api/graph/nodes",
+            method="POST",
+            body={
+                "title": "Relaxed provider subtask",
+                "delegation_mode": "provider_agent",
+                "orchestration_provider": "relaxed-prov",
+                "assigned_agent": "agent-1",
+            },
+        )
+        assert status == 201
+        nid = created["node"]["id"]
+
+        status, done_res = _http_json(
+            f"{base_url}/api/graph/nodes/{nid}",
+            method="PATCH",
+            body={"status": "done"},
+        )
+        assert status == 200
+        assert done_res["node"]["status"] == "done"
+
+
+def test_historical_done_node_allows_unrelated_edits_without_actor(tmp_path: Path):
+    db_path = tmp_path / "historical_done.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE nodes (
+            id TEXT PRIMARY KEY,
+            project TEXT NOT NULL DEFAULT '',
+            root_task_id TEXT,
+            parent_id TEXT,
+            discovered_from TEXT,
+            title TEXT NOT NULL,
+            plan TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            assignee TEXT,
+            version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO nodes (id, project, title, status, version, created_at, updated_at)
+        VALUES ('n_old_done', 'chronix', 'Historical done', 'done', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    store = TaskGraphStore(db_path)
+    # Unrelated title/plan edit on already-done historical node succeeds
+    updated = store.update_node(
+        "n_old_done",
+        title="Historical done (renamed)",
+        plan="Clarified notes",
+        reason="housekeeping",
+    )
+    assert updated["title"] == "Historical done (renamed)"
+    assert updated["status"] == "done"
+
+
+def test_mcp_update_task_loads_context_before_merging_delegation(tmp_path: Path, monkeypatch):
+    task_file = tmp_path / "tasks.txt"
+    task_file.write_text(
+        f"# Demo\n## Backlog\n- [ ] {TaskParser.TASK_IDENTIFIER}\n",
+        encoding="utf-8",
+    )
+
+    cfg = ChronixConfig(
+        projects=[
+            ProjectConfig(
+                name="demo",
+                sources=[LocalFileSourceConfig(file_path=str(task_file))],
+            )
+        ]
+    )
+    monkeypatch.setattr(_context, "config", cfg)
+    monkeypatch.setattr(_context, "projects", [])
+    monkeypatch.setattr(ChronixConfig, "load_or_default", classmethod(lambda cls: cfg))
+
+    created = tools_write.add_task(
+        duration="30m",
+        title="Delegated task",
+        source_token="demo",
+        delegation_mode="provider_agent",
+        orchestration_provider="custom",
+        orchestration_id="orch-123",
+        assigned_agent="agent-a",
+    )
+    assert created["ok"] is True, created
+    tid = created["task_id"]
+
+    # Simulate cold MCP session where _context.projects is empty
+    monkeypatch.setattr(_context, "projects", [])
+
+    # Updating only assigned_agent should preserve delegation_mode, provider, and orchestration_id
+    upd = tools_write.update_task(
+        task_id=tid,
+        source_token="demo",
+        assigned_agent="agent-b",
+    )
+    assert upd["ok"] is True, upd
+    content = task_file.read_text(encoding="utf-8")
+    assert "delegation_mode=provider_agent" in content
+    assert "orchestration_provider=custom" in content
+    assert "orchestration_id=orch-123" in content
+    assert "assigned_agent=agent-b" in content
+
+
+def test_cross_source_conflict_detection_includes_delegation_fields():
+    from chronix.core.aggregation import ProjectContext, ProjectTodoList, TaskAggregator
+    from chronix.core.models import Task
+
+    t1 = Task(
+        id="dup1",
+        title="Shared task",
+        estimated_duration=timedelta(minutes=30),
+        source="google_docs",
+        delegation_mode="provider_agent",
+        orchestration_provider="custom",
+        orchestration_id="orch-1",
+        assigned_agent="agent-a",
+    )
+    t2 = Task(
+        id="dup1",
+        title="Shared task",
+        estimated_duration=timedelta(minutes=30),
+        source="local_files",
+        delegation_mode="provider_agent",
+        orchestration_provider="custom",
+        orchestration_id="orch-1",
+        assigned_agent="agent-b",
+    )
+
+    agg = TaskAggregator()
+    agg.aggregate(
+        [
+            ProjectTodoList(
+                project_name="p1",
+                project_id="p1",
+                source="google_docs",
+                tasks=[t1],
+            ),
+            ProjectTodoList(
+                project_name="p1",
+                project_id="p1",
+                source="local_files",
+                tasks=[t2],
+            ),
+        ]
+    )
+    conflicts = agg.get_conflicts()
+    assert len(conflicts) == 1
+    assert conflicts[0].task_id == "dup1"
