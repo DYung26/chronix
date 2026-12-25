@@ -9,7 +9,9 @@ preserved so future fields round-trip transparently.
 """
 
 from datetime import datetime, timedelta, timezone
+import re
 from typing import TYPE_CHECKING, Optional
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from chronix.core.models import WorkSession
@@ -240,6 +242,61 @@ def serialize_active_since(dt: datetime, tz: timezone = timezone.utc) -> str:
     return _format_display_datetime(dt, tz)
 
 
+_GITHUB_PR_RE = re.compile(r"^/([^/]+)/([^/]+)/pull/(\d+)(?:/.*)?$", re.IGNORECASE)
+
+
+def normalize_pr_url(raw: Optional[str]) -> Optional[str]:
+    """Validate and normalize a PR URL to a canonical lowercase key.
+
+    Returns None for None, blank strings, or the sentinel '-'.
+    Raises ValueError if non-empty and not a valid http(s) URL with host and path.
+    GitHub PR URLs (including /files, /commits, trailing slashes, or http://)
+    are canonicalized to ``https://github.com/<owner>/<repo>/pull/<number>``.
+    """
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or cleaned == "-":
+        return None
+
+    parsed = urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(
+            f"Invalid PR URL '{raw}'. Expected an http(s) URL such as https://github.com/OWNER/REPO/pull/123."
+        )
+
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        raise ValueError(
+            f"Invalid PR URL '{raw}'. Expected an http(s) URL such as https://github.com/OWNER/REPO/pull/123."
+        )
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid PR URL '{raw}': invalid port.") from exc
+
+    default_port = 443 if scheme == "https" else 80
+    effective_port = None if port in (None, default_port) else port
+    host_display = f"[{hostname}]" if ":" in hostname else hostname
+    canonical_netloc = f"{host_display}:{effective_port}" if effective_port is not None else host_display
+
+    path = parsed.path.rstrip("/")
+    if not path:
+        raise ValueError(
+            f"Invalid PR URL '{raw}'. URL must include a pull request path."
+        )
+
+    if hostname in ("github.com", "www.github.com") and effective_port is None:
+        m = _GITHUB_PR_RE.match(path)
+        if m:
+            owner, repo, number = m.group(1).lower(), m.group(2).lower(), m.group(3)
+            return f"https://github.com/{owner}/{repo}/pull/{number}"
+
+    return f"{scheme}://{canonical_netloc}{path.lower()}"
+
+
 # ---------------------------------------------------------------------------
 # Well-known key constants
 # ---------------------------------------------------------------------------
@@ -257,6 +314,7 @@ KEY_MODE = "mode"
 KEY_TRACK = "track"
 KEY_REF = "ref"
 KEY_DEPENDS = "deps"
+KEY_PR_URL = "pr_url"
 KEY_CREATED = "created"
 KEY_DELEGATION_MODE = "delegation_mode"
 KEY_ORCHESTRATION_PROVIDER = "orchestration_provider"
@@ -276,6 +334,7 @@ WELL_KNOWN_KEYS = (
     KEY_TRACK,
     KEY_REF,
     KEY_DEPENDS,
+    KEY_PR_URL,
     KEY_DELEGATION_MODE,
     KEY_ORCHESTRATION_PROVIDER,
     KEY_ORCHESTRATION_ID,

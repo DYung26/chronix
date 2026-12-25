@@ -1654,6 +1654,7 @@ def add_command(args: list[str]) -> int:
     orchestration_provider: Optional[str] = None
     orchestration_id: Optional[str] = None
     assigned_agent: Optional[str] = None
+    pr_url: Optional[str] = None
     remaining: list[str] = []
 
     from chronix.cli.interactive_prompts import prompt_value
@@ -1700,6 +1701,9 @@ def add_command(args: list[str]) -> int:
             i += 2 if has_value else 1
         elif arg == "--assigned-agent":
             assigned_agent = args[i + 1] if has_value else prompt_value("Assigned agent")
+            i += 2 if has_value else 1
+        elif arg == "--pr-url":
+            pr_url = args[i + 1] if has_value else prompt_value("PR URL")
             i += 2 if has_value else 1
         elif arg.startswith("--"):
             print_error(f"Unknown flag: {arg}")
@@ -1762,6 +1766,7 @@ def add_command(args: list[str]) -> int:
         return 1
 
     from chronix.core.delegation import validate_delegation_fields
+    from chronix.core.metadata import normalize_pr_url
     from chronix.core.models import generate_task_id
     from chronix.core.writer import NewTask
 
@@ -1774,9 +1779,23 @@ def add_command(args: list[str]) -> int:
             assigned_agent=assigned_agent,
             providers=providers,
         )
+        clean_pr_url = normalize_pr_url(pr_url)
     except ValueError as e:
         print_error(str(e))
         return 1
+
+    if clean_pr_url:
+        sync_err = _ensure_all_sources_loaded_for_pr_check(config)
+        if sync_err:
+            print_error(sync_err)
+            return 1
+        conflict = _find_duplicate_pr_url_task(clean_pr_url)
+        if conflict is not None:
+            print_error(
+                f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+                f"(id={conflict.id}); each feature must have its own PR."
+            )
+            return 1
 
     try:
         writer = _get_task_writer(tz, source_type=source.type, source=source)
@@ -1799,6 +1818,7 @@ def add_command(args: list[str]) -> int:
                 orchestration_provider=clean_provider,
                 orchestration_id=clean_orch_id,
                 assigned_agent=clean_agent,
+                pr_url=clean_pr_url,
                 delegation_providers=providers,
             ),
         )
@@ -2216,6 +2236,11 @@ def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -
         print_error(f"Failed to load configuration: {e}")
         return 1
 
+    pr_err = _validate_and_normalize_task_update_pr_url(update, task_id, config)
+    if pr_err:
+        print_error(pr_err)
+        return 1
+
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
         if not config.all_sources():
@@ -2252,6 +2277,103 @@ def _find_duplicate_ref_task(ref_value: str, task_id: str) -> Optional[Task]:
     for agg_task in aggregator.aggregate(_context.projects):
         t = agg_task.task
         if t.ref == ref_value and t.id != task_id:
+            return t
+    return None
+
+
+def _ensure_all_sources_loaded_for_pr_check(config) -> Optional[str]:
+    """Ensure every configured source across all projects is loaded in ``_context.projects``."""
+    all_sources = config.all_sources() if hasattr(config, "all_sources") else []
+    configured_sources = {(s.project_name, s.type, s.source_id) for s in all_sources}
+    if not configured_sources:
+        return None
+    loaded_sources = {
+        (p.project_context.project_id, p.project_context.source, p.project_context.document_id)
+        for p in _context.projects
+    }
+    if not configured_sources.issubset(loaded_sources):
+        sync_rc = sync_command([])
+        loaded_sources = {
+            (p.project_context.project_id, p.project_context.source, p.project_context.document_id)
+            for p in _context.projects
+        }
+        if sync_rc != 0 or not configured_sources.issubset(loaded_sources):
+            missing = sorted(
+                f"{proj} ({stype})" for proj, stype, _ in configured_sources - loaded_sources
+            )
+            return (
+                "Cannot validate PR URL uniqueness because one or more configured sources "
+                f"failed to sync: {', '.join(missing) or 'unknown source'}."
+            )
+    return None
+
+
+def _validate_and_normalize_task_update_pr_url(
+    update,
+    task_id: Optional[str],
+    config,
+) -> Optional[str]:
+    """Normalize any pr_url in ``update.metadata`` and reject duplicates across all sources."""
+    from chronix.core.metadata import KEY_PR_URL, normalize_pr_url
+
+    pr_keys = [k for k in list(update.metadata.keys()) if k.strip().lower() == KEY_PR_URL]
+    if not pr_keys:
+        return None
+    raw_value = update.metadata[pr_keys[-1]]
+    for k in pr_keys:
+        del update.metadata[k]
+
+    try:
+        clean_pr_url = normalize_pr_url(raw_value)
+    except ValueError as e:
+        return str(e)
+
+    if clean_pr_url is None:
+        if KEY_PR_URL not in update.metadata_remove:
+            update.metadata_remove.append(KEY_PR_URL)
+        return None
+
+    sync_err = _ensure_all_sources_loaded_for_pr_check(config)
+    if sync_err:
+        return sync_err
+
+    conflict = _find_duplicate_pr_url_task(clean_pr_url, exclude_task_id=task_id)
+    if conflict is not None:
+        return (
+            f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+            f"(id={conflict.id}); each feature must have its own PR."
+        )
+    update.metadata[KEY_PR_URL] = clean_pr_url
+    return None
+
+
+def _find_duplicate_pr_url_task(
+    pr_url_value: str, exclude_task_id: Optional[str] = None
+) -> Optional[Task]:
+    """Return another task already using the same normalized pr_url, if any."""
+    if not _context.projects or not pr_url_value:
+        return None
+    from chronix.core.metadata import normalize_pr_url
+
+    try:
+        target = normalize_pr_url(pr_url_value)
+    except ValueError:
+        target = pr_url_value.strip().lower()
+    if not target:
+        return None
+
+    aggregator = TaskAggregator()
+    for agg_task in aggregator.aggregate(_context.projects):
+        t = agg_task.task
+        if exclude_task_id is not None and t.id == exclude_task_id:
+            continue
+        if not t.pr_url:
+            continue
+        try:
+            existing = normalize_pr_url(t.pr_url)
+        except ValueError:
+            existing = t.pr_url.strip().lower()
+        if existing == target:
             return t
     return None
 
@@ -3404,6 +3526,7 @@ def _graph_add_command(args: list[str]) -> int:
                 "--orchestration-provider",
                 "--orchestration-id",
                 "--assigned-agent",
+                "--pr-url",
                 "--status",
                 "--actor",
                 "--reason",
@@ -3441,6 +3564,7 @@ def _graph_add_command(args: list[str]) -> int:
             orchestration_provider=provider,
             orchestration_id=flags.get("--orchestration-id"),
             assigned_agent=flags.get("--assigned-agent"),
+            pr_url=flags.get("--pr-url"),
             actor=flags.get("--actor", "user"),
             reason=flags.get("--reason", "created"),
         )
@@ -3477,6 +3601,7 @@ def _graph_update_command(args: list[str]) -> int:
                 "--orchestration-provider",
                 "--orchestration-id",
                 "--assigned-agent",
+                "--pr-url",
                 "--project",
                 "--root-task",
                 "--reason",
@@ -3525,6 +3650,10 @@ def _graph_update_command(args: list[str]) -> int:
     if "--assigned-agent" in flags:
         kwargs["assigned_agent"] = (
             None if flags["--assigned-agent"] in ("-", "none", "") else flags["--assigned-agent"]
+        )
+    if "--pr-url" in flags:
+        kwargs["pr_url"] = (
+            None if flags["--pr-url"] in ("-", "none", "") else flags["--pr-url"]
         )
     if "--project" in flags:
         kwargs["project"] = flags["--project"]
@@ -3586,6 +3715,7 @@ def _graph_done_command(args: list[str]) -> int:
                 "--orchestration-provider",
                 "--orchestration-id",
                 "--assigned-agent",
+                "--pr-url",
                 "--assignee",
                 "--reason",
                 "--actor",
@@ -3623,6 +3753,10 @@ def _graph_done_command(args: list[str]) -> int:
     if "--assigned-agent" in flags:
         kwargs["assigned_agent"] = (
             None if flags["--assigned-agent"] in ("-", "none", "") else flags["--assigned-agent"]
+        )
+    if "--pr-url" in flags:
+        kwargs["pr_url"] = (
+            None if flags["--pr-url"] in ("-", "none", "") else flags["--pr-url"]
         )
 
     store = TaskGraphStore(providers=_configured_graph_providers())

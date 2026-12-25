@@ -19,6 +19,7 @@ from chronix.core.metadata import (
     KEY_MODE,
     KEY_ORCHESTRATION_ID,
     KEY_ORCHESTRATION_PROVIDER,
+    KEY_PR_URL,
     KEY_TRACK,
     KEY_REF,
     KEY_SESSIONS,
@@ -449,6 +450,8 @@ def format_task_line(task: NewTask, tz: timezone = timezone.utc) -> str:
         fields[KEY_ORCHESTRATION_ID] = task.orchestration_id
     if task.assigned_agent is not None:
         fields[KEY_ASSIGNED_AGENT] = task.assigned_agent
+    if task.pr_url is not None:
+        fields[KEY_PR_URL] = task.pr_url
     created = task.created if task.created is not None else datetime.now(timezone.utc)
     fields[KEY_CREATED] = serialize_created(created, tz)
     for k, v in task.extra.items():

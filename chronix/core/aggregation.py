@@ -122,6 +122,7 @@ _CONFLICT_COMPARISON_FIELDS = (
     "orchestration_provider",
     "orchestration_id",
     "assigned_agent",
+    "pr_url",
 )
 
 

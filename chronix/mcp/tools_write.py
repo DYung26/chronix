@@ -18,6 +18,8 @@ from typing import Any, Optional
 from chronix.cli.commands import (
     _configured_tz,
     _context,
+    _ensure_all_sources_loaded_for_pr_check,
+    _find_duplicate_pr_url_task,
     _find_duplicate_ref_task,
     _find_task_in_context,
     _get_calendar_task_start,
@@ -37,8 +39,10 @@ from chronix.core.metadata import (
     KEY_DEPENDS,
     KEY_ORCHESTRATION_ID,
     KEY_ORCHESTRATION_PROVIDER,
+    KEY_PR_URL,
     KEY_REF,
     KEY_SESSIONS,
+    normalize_pr_url,
     serialize_active_since,
     serialize_deadline,
     serialize_duration,
@@ -90,6 +94,7 @@ def add_task(
     orchestration_provider: Optional[str] = None,
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
+    pr_url: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new task in a project's source.
 
@@ -132,6 +137,26 @@ def add_task(
         )
     except ValueError as e:
         return validation_error(str(e), field="delegation_mode")
+
+    try:
+        clean_pr_url = normalize_pr_url(pr_url)
+    except ValueError as e:
+        return validation_error(str(e), field="pr_url")
+
+    if clean_pr_url:
+        context_error = _ensure_write_context()
+        if context_error is not None:
+            return context_error
+        source_err = _ensure_all_sources_loaded_for_pr_check(config)
+        if source_err is not None:
+            return command_error(source_err)
+        conflict = _find_duplicate_pr_url_task(clean_pr_url)
+        if conflict is not None:
+            return validation_error(
+                f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+                f"(id={conflict.id}); each feature must have its own PR.",
+                field="pr_url",
+            )
 
     tz = _configured_tz(config)
     try:
@@ -176,6 +201,7 @@ def add_task(
                 orchestration_provider=clean_provider,
                 orchestration_id=clean_orch_id,
                 assigned_agent=clean_agent,
+                pr_url=clean_pr_url,
                 delegation_providers=providers,
             ),
         )
@@ -193,6 +219,7 @@ def add_task(
         "orchestration_provider": clean_provider,
         "orchestration_id": clean_orch_id,
         "assigned_agent": clean_agent,
+        "pr_url": clean_pr_url,
     }
 
 
@@ -225,6 +252,47 @@ def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: 
     return {"ok": True, "task_id": task_id, "source_id": source.source_id, "project_name": source.project_name}
 
 
+def _validate_and_normalize_pr_url_metadata(
+    update: TaskUpdate,
+    config,
+    *,
+    exclude_task_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Normalize any pr_url entry in ``update.metadata`` and reject duplicates across all sources."""
+    pr_keys = [k for k in list(update.metadata.keys()) if k.strip().lower() == KEY_PR_URL]
+    if not pr_keys:
+        return None
+    raw_value = update.metadata[pr_keys[-1]]
+    for k in pr_keys:
+        del update.metadata[k]
+
+    try:
+        clean_pr_url = normalize_pr_url(raw_value)
+    except ValueError as e:
+        return validation_error(str(e), field="pr_url")
+
+    if clean_pr_url is None:
+        if KEY_PR_URL not in update.metadata_remove:
+            update.metadata_remove.append(KEY_PR_URL)
+        return None
+
+    context_error = _ensure_write_context()
+    if context_error is not None:
+        return context_error
+    source_err = _ensure_all_sources_loaded_for_pr_check(config)
+    if source_err is not None:
+        return command_error(source_err)
+    conflict = _find_duplicate_pr_url_task(clean_pr_url, exclude_task_id=exclude_task_id)
+    if conflict is not None:
+        return validation_error(
+            f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+            f"(id={conflict.id}); each feature must have its own PR.",
+            field="pr_url",
+        )
+    update.metadata[KEY_PR_URL] = clean_pr_url
+    return None
+
+
 def update_task(
     task_id: str,
     source_token: Optional[str] = None,
@@ -241,6 +309,7 @@ def update_task(
     orchestration_provider: Optional[str] = None,
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
+    pr_url: Optional[str] = None,
     metadata: Optional[dict[str, str]] = None,
     metadata_remove: Optional[list[str]] = None,
 ) -> dict[str, Any]:
@@ -301,6 +370,8 @@ def update_task(
         update.metadata[KEY_REF] = new_ref
     if depends is not None:
         update.metadata[KEY_DEPENDS] = "" if depends == "-" else depends
+    if pr_url is not None:
+        update.metadata[KEY_PR_URL] = pr_url
 
     delegation_touched = any(
         v is not None
@@ -354,6 +425,10 @@ def update_task(
         update.metadata.update(metadata)
     if metadata_remove:
         update.metadata_remove.extend(metadata_remove)
+
+    pr_err = _validate_and_normalize_pr_url_metadata(update, config, exclude_task_id=task_id)
+    if pr_err is not None:
+        return pr_err
 
     if not any([
         update.title, update.duration, update.has_description_change(),
@@ -452,7 +527,10 @@ def set_metadata(
             [{"field": "metadata or remove_keys", "description": "Provide at least one metadata key=value pair to set, or a key to remove."}],
         )
     config = _load_config()
-    update = TaskUpdate(metadata=metadata or {}, metadata_remove=remove_keys or [])
+    update = TaskUpdate(metadata=dict(metadata or {}), metadata_remove=list(remove_keys or []))
+    pr_err = _validate_and_normalize_pr_url_metadata(update, config, exclude_task_id=task_id)
+    if pr_err is not None:
+        return pr_err
     return _apply_update("set_metadata", task_id, update, source_token, config)
 
 

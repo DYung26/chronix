@@ -23,6 +23,7 @@ from chronix.core.delegation import (
     validate_delegation_fields,
     validate_subtask_done_actor,
 )
+from chronix.core.metadata import normalize_pr_url
 
 DEFAULT_GRAPH_DB_PATH = Path.home() / ".local" / "share" / "chronix" / "task_graph.db"
 GRAPH_DB_ENV_VAR = "CHRONIX_GRAPH_DB"
@@ -54,6 +55,7 @@ TRACKED_FIELDS = (
     "orchestration_provider",
     "orchestration_id",
     "assigned_agent",
+    "pr_url",
     "project",
     "root_task_id",
 )
@@ -176,6 +178,7 @@ class TaskGraphStore:
                     orchestration_provider TEXT,
                     orchestration_id TEXT,
                     assigned_agent TEXT,
+                    pr_url TEXT,
                     version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -226,9 +229,17 @@ class TaskGraphStore:
                 "orchestration_provider",
                 "orchestration_id",
                 "assigned_agent",
+                "pr_url",
             ):
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE nodes ADD COLUMN {col_name} TEXT")
+            conn.execute(
+                """
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_pr_url_unique
+                ON nodes(LOWER(pr_url))
+                WHERE pr_url IS NOT NULL AND TRIM(pr_url) != ''
+                """
+            )
             self._run_legacy_assignee_migration_once(conn)
 
     LEGACY_ASSIGNEE_MIGRATION_NAME = "migrate_legacy_assignees_v1"
@@ -353,6 +364,7 @@ class TaskGraphStore:
             ),
             "orchestration_id": row["orchestration_id"] if "orchestration_id" in keys else None,
             "assigned_agent": row["assigned_agent"] if "assigned_agent" in keys else None,
+            "pr_url": row["pr_url"] if "pr_url" in keys else None,
             "version": int(row["version"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -391,6 +403,31 @@ class TaskGraphStore:
             raise InvalidValueError(
                 f"Invalid status '{status}'. Valid statuses: {', '.join(VALID_STATUSES)}"
             )
+
+    def _validate_unique_pr_url(
+        self,
+        conn: sqlite3.Connection,
+        normalized_pr_url: Optional[str],
+        *,
+        exclude_node_id: Optional[str] = None,
+    ) -> None:
+        if not normalized_pr_url:
+            return
+        rows = conn.execute(
+            "SELECT id, pr_url FROM nodes WHERE pr_url IS NOT NULL AND TRIM(pr_url) != ''"
+        ).fetchall()
+        for row in rows:
+            if exclude_node_id is not None and row["id"] == exclude_node_id:
+                continue
+            try:
+                existing_norm = normalize_pr_url(row["pr_url"])
+            except ValueError:
+                existing_norm = row["pr_url"].strip().lower()
+            if existing_norm == normalized_pr_url:
+                raise InvalidValueError(
+                    f"PR URL '{normalized_pr_url}' is already linked to subtask {row['id']}; "
+                    f"each feature must have its own PR."
+                )
 
     def _validate_parent_acyclic(
         self, conn: sqlite3.Connection, node_id: str, new_parent_id: Optional[str]
@@ -468,6 +505,7 @@ class TaskGraphStore:
         orchestration_provider: Optional[str] = None,
         orchestration_id: Optional[str] = None,
         assigned_agent: Optional[str] = None,
+        pr_url: Optional[str] = None,
         actor: str = "user",
         reason: str = "created",
         node_id: Optional[str] = None,
@@ -510,6 +548,11 @@ class TaskGraphStore:
         except ValueError as exc:
             raise InvalidValueError(str(exc)) from exc
 
+        try:
+            clean_pr_url = normalize_pr_url(pr_url)
+        except ValueError as exc:
+            raise InvalidValueError(str(exc)) from exc
+
         now = _utc_now_iso()
         deps = [d.strip() for d in (depends_on or []) if d and d.strip()]
 
@@ -541,34 +584,43 @@ class TaskGraphStore:
                 while conn.execute("SELECT 1 FROM nodes WHERE id = ?", (nid,)).fetchone():
                     nid = _generate_node_id()
 
-            conn.execute(
-                """
-                INSERT INTO nodes (
-                    id, project, root_task_id, parent_id, discovered_from,
-                    title, plan, raw_prompt, status, assignee,
-                    delegation_mode, orchestration_provider, orchestration_id, assigned_agent,
-                    version, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
-                """,
-                (
-                    nid,
-                    effective_project,
-                    effective_root_task_id,
-                    parent_id,
-                    discovered_from,
-                    clean_title,
-                    plan or "",
-                    raw_prompt or "",
-                    status,
-                    assignee,
-                    clean_mode,
-                    clean_provider,
-                    clean_orch_id,
-                    clean_agent,
-                    now,
-                    now,
-                ),
-            )
+            self._validate_unique_pr_url(conn, clean_pr_url)
+
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO nodes (
+                        id, project, root_task_id, parent_id, discovered_from,
+                        title, plan, raw_prompt, status, assignee,
+                        delegation_mode, orchestration_provider, orchestration_id, assigned_agent,
+                        pr_url,
+                        version, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    """,
+                    (
+                        nid,
+                        effective_project,
+                        effective_root_task_id,
+                        parent_id,
+                        discovered_from,
+                        clean_title,
+                        plan or "",
+                        raw_prompt or "",
+                        status,
+                        assignee,
+                        clean_mode,
+                        clean_provider,
+                        clean_orch_id,
+                        clean_agent,
+                        clean_pr_url,
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                if clean_pr_url:
+                    self._validate_unique_pr_url(conn, clean_pr_url)
+                raise InvalidValueError(str(exc)) from exc
 
             for dep_id in deps:
                 self._validate_edge_acyclic(conn, nid, dep_id, "depends_on")
@@ -627,6 +679,7 @@ class TaskGraphStore:
         orchestration_provider: Optional[str] | _UnsetType = _UNSET,
         orchestration_id: Optional[str] | _UnsetType = _UNSET,
         assigned_agent: Optional[str] | _UnsetType = _UNSET,
+        pr_url: Optional[str] | _UnsetType = _UNSET,
         project: str | _UnsetType = _UNSET,
         root_task_id: Optional[str] | _UnsetType = _UNSET,
         reason: str = "",
@@ -659,6 +712,13 @@ class TaskGraphStore:
                 proposed["project"] = project.strip() if project else ""
             if not isinstance(root_task_id, _UnsetType):
                 proposed["root_task_id"] = root_task_id
+            if not isinstance(pr_url, _UnsetType):
+                try:
+                    clean_pr_url = normalize_pr_url(pr_url)
+                except ValueError as exc:
+                    raise InvalidValueError(str(exc)) from exc
+                self._validate_unique_pr_url(conn, clean_pr_url, exclude_node_id=node_id)
+                proposed["pr_url"] = clean_pr_url
 
             # Compute resulting delegation fields (clearing provider/orch_id if
             # explicitly switching away from provider_agent to human/internal_subagent
@@ -758,43 +818,52 @@ class TaskGraphStore:
             next_version = current["version"] + 1
             updated_values = {**current, **proposed, "version": next_version, "updated_at": now}
 
-            conn.execute(
-                """
-                UPDATE nodes
-                SET title = ?,
-                    plan = ?,
-                    raw_prompt = ?,
-                    status = ?,
-                    parent_id = ?,
-                    assignee = ?,
-                    delegation_mode = ?,
-                    orchestration_provider = ?,
-                    orchestration_id = ?,
-                    assigned_agent = ?,
-                    project = ?,
-                    root_task_id = ?,
-                    version = ?,
-                    updated_at = ?
-                WHERE id = ?
-                """,
-                (
-                    updated_values["title"],
-                    updated_values["plan"],
-                    updated_values["raw_prompt"],
-                    updated_values["status"],
-                    updated_values["parent_id"],
-                    updated_values["assignee"],
-                    updated_values["delegation_mode"],
-                    updated_values["orchestration_provider"],
-                    updated_values["orchestration_id"],
-                    updated_values["assigned_agent"],
-                    updated_values["project"],
-                    updated_values["root_task_id"],
-                    next_version,
-                    now,
-                    node_id,
-                ),
-            )
+            try:
+                conn.execute(
+                    """
+                    UPDATE nodes
+                    SET title = ?,
+                        plan = ?,
+                        raw_prompt = ?,
+                        status = ?,
+                        parent_id = ?,
+                        assignee = ?,
+                        delegation_mode = ?,
+                        orchestration_provider = ?,
+                        orchestration_id = ?,
+                        assigned_agent = ?,
+                        pr_url = ?,
+                        project = ?,
+                        root_task_id = ?,
+                        version = ?,
+                        updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        updated_values["title"],
+                        updated_values["plan"],
+                        updated_values["raw_prompt"],
+                        updated_values["status"],
+                        updated_values["parent_id"],
+                        updated_values["assignee"],
+                        updated_values["delegation_mode"],
+                        updated_values["orchestration_provider"],
+                        updated_values["orchestration_id"],
+                        updated_values["assigned_agent"],
+                        updated_values["pr_url"],
+                        updated_values["project"],
+                        updated_values["root_task_id"],
+                        next_version,
+                        now,
+                        node_id,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                if updated_values.get("pr_url"):
+                    self._validate_unique_pr_url(
+                        conn, updated_values["pr_url"], exclude_node_id=node_id
+                    )
+                raise InvalidValueError(str(exc)) from exc
 
             updated_node = self._fetch_node_or_raise(conn, node_id)
             conn.execute(

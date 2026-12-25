@@ -505,6 +505,7 @@ def make_handler(
                             orchestration_provider=body.get("orchestration_provider") or None,
                             orchestration_id=body.get("orchestration_id") or None,
                             assigned_agent=body.get("assigned_agent") or None,
+                            pr_url=body.get("pr_url") or None,
                             actor=body.get("actor") or "user",
                             reason=body.get("reason") or "created",
                             providers=_get_graph_providers(),
@@ -748,6 +749,7 @@ def make_handler(
                                 if "assigned_agent" in body
                                 else _UNSET
                             ),
+                            pr_url=body["pr_url"] if "pr_url" in body else _UNSET,
                             project=body["project"] if "project" in body else _UNSET,
                             root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
                             reason=body.get("reason") or "",

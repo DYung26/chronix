@@ -130,6 +130,7 @@ export interface TaskItem {
   orchestration_provider?: string | null;
   orchestration_id?: string | null;
   assigned_agent?: string | null;
+  pr_url?: string | null;
   created: string | null;
   is_active: boolean;
   is_paused: boolean;
