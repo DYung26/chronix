@@ -3,6 +3,12 @@ export type ExecutionTrack = "auto" | "primary" | "secondary";
 export type ResolvedTrack = "primary" | "secondary";
 export type UrgencyTier = "hard" | "soft" | "computed" | "ageing" | "completed";
 export type NavView = "today" | "horizon" | "backlog" | "projects" | "blocks" | "graph";
+export type TaskSortOption =
+  | "updated_desc"
+  | "created_desc"
+  | "priority"
+  | "due_date"
+  | "title_asc";
 export type DelegationMode = "human" | "provider_agent" | "internal_subagent";
 
 export interface OrchestrationProvider {
@@ -132,6 +138,8 @@ export interface TaskItem {
   assigned_agent?: string | null;
   pr_url?: string | null;
   created: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
   is_active: boolean;
   is_paused: boolean;
   active_since: string | null;

@@ -572,6 +572,7 @@ export function TaskInspectorDrawer({
                 <TaskSubtaskPanel
                   taskId={task.id}
                   project={task.project}
+                  onMutated={onMutated}
                   onToast={onToast}
                 />
 

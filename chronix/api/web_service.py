@@ -43,6 +43,130 @@ def _urgency_tier(task: Task) -> str:
     return "ageing"
 
 
+def _parse_iso_datetime(val: Optional[str]) -> Optional[datetime]:
+    if not val:
+        return None
+    try:
+        dt = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _compute_task_updated_at(
+    task: Task,
+    *,
+    graph_updated_at: Optional[datetime] = None,
+) -> Optional[datetime]:
+    """Compute the latest known modification/activity timestamp for a task."""
+    candidates: list[datetime] = []
+    for dt in (task.created, task.active_since, graph_updated_at):
+        if dt is not None:
+            candidates.append(dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc))
+    for session in task.sessions:
+        for dt in (session.end, session.start):
+            if dt is not None:
+                candidates.append(dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc))
+    if not candidates:
+        return None
+    return max(candidates)
+
+
+def _collect_graph_updated_timestamps(graph_store: Optional[Any]) -> dict[str, datetime]:
+    """Return latest graph-node updated_at timestamp per task ID (root_task_id or id)."""
+    graph_updated_by_task: dict[str, datetime] = {}
+    if graph_store is None:
+        return graph_updated_by_task
+    try:
+        graph_data = graph_store.get_graph()
+        nodes = graph_data.get("nodes", []) if isinstance(graph_data, dict) else []
+        for node in nodes:
+            if isinstance(node, dict):
+                raw_updated = node.get("updated_at")
+                root_tid = node.get("root_task_id")
+                node_id = node.get("id")
+            else:
+                raw_updated = getattr(node, "updated_at", None)
+                root_tid = getattr(node, "root_task_id", None)
+                node_id = getattr(node, "id", None)
+            node_dt = _parse_iso_datetime(raw_updated)
+            if node_dt is None:
+                continue
+            for tid in (root_tid, node_id):
+                if tid and (tid not in graph_updated_by_task or node_dt > graph_updated_by_task[tid]):
+                    graph_updated_by_task[tid] = node_dt
+    except Exception:
+        logger.debug("Could not read graph node timestamps for task sorting", exc_info=True)
+    return graph_updated_by_task
+
+
+VALID_TASK_SORTS = frozenset(
+    {"updated_desc", "created_desc", "priority", "due_date", "title_asc", "queue"}
+)
+
+
+def _sort_serialized_tasks(tasks: list[dict[str, Any]], sort: Optional[str]) -> list[dict[str, Any]]:
+    """Sort serialized task dicts according to the requested backlog sort mode."""
+    if not sort or sort == "queue":
+        return tasks
+
+    def _ts(val: Optional[str]) -> Optional[float]:
+        dt = _parse_iso_datetime(val)
+        return dt.timestamp() if dt is not None else None
+
+    if sort == "updated_desc":
+        return sorted(
+            tasks,
+            key=lambda t: (
+                0 if _ts(t.get("updated_at") or t.get("created_at")) is not None else 1,
+                -(_ts(t.get("updated_at") or t.get("created_at")) or 0.0),
+                -(_ts(t.get("created_at")) or 0.0),
+                (t.get("title") or "").casefold(),
+            ),
+        )
+    if sort == "created_desc":
+        return sorted(
+            tasks,
+            key=lambda t: (
+                0 if _ts(t.get("created_at")) is not None else 1,
+                -(_ts(t.get("created_at")) or 0.0),
+                -(_ts(t.get("updated_at")) or 0.0),
+                (t.get("title") or "").casefold(),
+            ),
+        )
+    if sort == "priority":
+        return sorted(
+            tasks,
+            key=lambda t: (
+                0 if t.get("priority") is not None else 1,
+                t["priority"] if t.get("priority") is not None else 10**9,
+                0 if t.get("queue_position") is not None else 1,
+                t["queue_position"] if t.get("queue_position") is not None else 10**9,
+                (t.get("title") or "").casefold(),
+            ),
+        )
+    if sort == "due_date":
+        return sorted(
+            tasks,
+            key=lambda t: (
+                0 if _ts(t.get("effective_deadline")) is not None else 1,
+                _ts(t.get("effective_deadline")) if _ts(t.get("effective_deadline")) is not None else float("inf"),
+                0 if t.get("priority") is not None else 1,
+                t["priority"] if t.get("priority") is not None else 10**9,
+                (t.get("title") or "").casefold(),
+            ),
+        )
+    if sort == "title_asc":
+        return sorted(
+            tasks,
+            key=lambda t: (
+                (t.get("title") or "").casefold(),
+                (t.get("id") or "").casefold(),
+            ),
+        )
+    return tasks
+
+
 def serialize_rich_task(
     task: Task,
     *,
@@ -50,6 +174,7 @@ def serialize_rich_task(
     queue_position: Optional[int] = None,
     queue_length: Optional[int] = None,
     now: Optional[datetime] = None,
+    graph_updated_at: Optional[datetime] = None,
 ) -> dict[str, Any]:
     """Serialize a Task with rich metadata for the Web UI."""
     now = now or datetime.now(timezone.utc)
@@ -60,6 +185,9 @@ def serialize_rich_task(
 
     eff = task.effective_deadline
     is_overdue = bool(eff and not task.completed and eff < now)
+    created_iso = task.created.isoformat() if task.created else None
+    updated_dt = _compute_task_updated_at(task, graph_updated_at=graph_updated_at)
+    updated_iso = updated_dt.isoformat() if updated_dt else None
 
     return {
         "id": task.id,
@@ -94,7 +222,9 @@ def serialize_rich_task(
         "orchestration_id": task.orchestration_id,
         "assigned_agent": task.assigned_agent,
         "pr_url": task.pr_url,
-        "created": task.created.isoformat() if task.created else None,
+        "created": created_iso,
+        "created_at": created_iso,
+        "updated_at": updated_iso,
         "is_active": task.is_active,
         "is_paused": task.is_paused,
         "active_since": task.active_since.isoformat() if task.active_since else None,
@@ -634,8 +764,17 @@ class WebAppService:
         track: Optional[str] = None,
         mode: Optional[str] = None,
         q: Optional[str] = None,
+        sort: Optional[str] = None,
+        graph_store: Optional[Any] = None,
     ) -> dict[str, Any]:
         with self._lock:
+            if sort and sort not in VALID_TASK_SORTS:
+                return {
+                    "ok": False,
+                    "error": "validation_error",
+                    "message": f"Invalid sort '{sort}'. Expected one of: {', '.join(sorted(VALID_TASK_SORTS))}",
+                }
+
             config = self._config()
             tz = ZoneInfo(config.scheduling.timezone)
             now = datetime.now(tz)
@@ -684,19 +823,25 @@ class WebAppService:
                     or needle in (t.ref or "").lower()
                 ]
 
+            graph_updated_by_task = _collect_graph_updated_timestamps(graph_store)
+
+            serialized = [
+                serialize_rich_task(
+                    t,
+                    queue_position=queue_map.get(t.id) if t.id else None,
+                    queue_length=incomplete_count,
+                    now=now,
+                    graph_updated_at=graph_updated_by_task.get(t.id) if t.id else None,
+                )
+                for t in filtered
+            ]
+            serialized = _sort_serialized_tasks(serialized, sort)
+
             return {
                 "ok": True,
-                "total": len(filtered),
+                "total": len(serialized),
                 "queue_length": incomplete_count,
-                "tasks": [
-                    serialize_rich_task(
-                        t,
-                        queue_position=queue_map.get(t.id) if t.id else None,
-                        queue_length=incomplete_count,
-                        now=now,
-                    )
-                    for t in filtered
-                ],
+                "tasks": serialized,
                 "sync_conflicts": _serialize_sync_conflicts(aggregator),
             }
 

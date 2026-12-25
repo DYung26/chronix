@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   CheckCircle2,
   Circle,
@@ -194,10 +195,13 @@ export function SubtaskDetailDrawer({
     }
   };
 
-  return (
+  const drawerContent = (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
-      onClick={onClose}
+      className="fixed inset-0 z-[60] flex justify-end bg-black/50 backdrop-blur-[1px]"
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={`Subtask details: ${node.title}`}
@@ -703,4 +707,9 @@ export function SubtaskDetailDrawer({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(drawerContent, document.body);
+  }
+  return drawerContent;
 }
