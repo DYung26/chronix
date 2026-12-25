@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
+  ArrowUpDown,
   Check,
   Clock,
   Layers,
@@ -12,7 +13,13 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api/client";
-import type { DeadlinePreviewItem, ProjectInfo, TaskItem, UrgencyTier } from "../types";
+import type {
+  DeadlinePreviewItem,
+  ProjectInfo,
+  TaskItem,
+  TaskSortOption,
+  UrgencyTier,
+} from "../types";
 import { formatDeadlineShort, formatMinutes } from "../lib/format";
 
 interface BacklogViewProps {
@@ -29,6 +36,91 @@ interface BacklogViewProps {
   onNewTask: () => void;
   onToast: (kind: "success" | "error" | "info", title: string, detail?: string) => void;
   onMutated: () => void;
+}
+
+const SORT_OPTIONS: Array<{ value: TaskSortOption; label: string; subtitle: string }> = [
+  {
+    value: "updated_desc",
+    label: "Latest Modified",
+    subtitle: "Newest modified tasks at the top",
+  },
+  {
+    value: "created_desc",
+    label: "Latest Added",
+    subtitle: "Newest added tasks at the top",
+  },
+  {
+    value: "priority",
+    label: "Priority",
+    subtitle: "Highest priority tasks first",
+  },
+  {
+    value: "due_date",
+    label: "Due Date",
+    subtitle: "Soonest deadlines first",
+  },
+  {
+    value: "title_asc",
+    label: "Title (A → Z)",
+    subtitle: "Alphabetical by task title",
+  },
+];
+
+function parseIsoMs(val?: string | null): number | null {
+  if (!val) return null;
+  const ms = Date.parse(val);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+function sortTasks(items: TaskItem[], sortBy: TaskSortOption): TaskItem[] {
+  const copy = [...items];
+  copy.sort((a, b) => {
+    if (sortBy === "updated_desc") {
+      const aTs = parseIsoMs(a.updated_at ?? a.created_at ?? a.created);
+      const bTs = parseIsoMs(b.updated_at ?? b.created_at ?? b.created);
+      if (aTs !== null && bTs !== null && aTs !== bTs) return bTs - aTs;
+      if (aTs !== null && bTs === null) return -1;
+      if (aTs === null && bTs !== null) return 1;
+      const aCr = parseIsoMs(a.created_at ?? a.created);
+      const bCr = parseIsoMs(b.created_at ?? b.created);
+      if (aCr !== null && bCr !== null && aCr !== bCr) return bCr - aCr;
+      return a.title.localeCompare(b.title);
+    }
+    if (sortBy === "created_desc") {
+      const aCr = parseIsoMs(a.created_at ?? a.created);
+      const bCr = parseIsoMs(b.created_at ?? b.created);
+      if (aCr !== null && bCr !== null && aCr !== bCr) return bCr - aCr;
+      if (aCr !== null && bCr === null) return -1;
+      if (aCr === null && bCr !== null) return 1;
+      const aUp = parseIsoMs(a.updated_at);
+      const bUp = parseIsoMs(b.updated_at);
+      if (aUp !== null && bUp !== null && aUp !== bUp) return bUp - aUp;
+      return a.title.localeCompare(b.title);
+    }
+    if (sortBy === "priority") {
+      const aP = a.priority ?? Number.MAX_SAFE_INTEGER;
+      const bP = b.priority ?? Number.MAX_SAFE_INTEGER;
+      if (aP !== bP) return aP - bP;
+      const aQ = a.queue_position ?? Number.MAX_SAFE_INTEGER;
+      const bQ = b.queue_position ?? Number.MAX_SAFE_INTEGER;
+      if (aQ !== bQ) return aQ - bQ;
+      return a.title.localeCompare(b.title);
+    }
+    if (sortBy === "due_date") {
+      const aDue = parseIsoMs(a.effective_deadline);
+      const bDue = parseIsoMs(b.effective_deadline);
+      if (aDue !== null && bDue !== null && aDue !== bDue) return aDue - bDue;
+      if (aDue !== null && bDue === null) return -1;
+      if (aDue === null && bDue !== null) return 1;
+      const aP = a.priority ?? Number.MAX_SAFE_INTEGER;
+      const bP = b.priority ?? Number.MAX_SAFE_INTEGER;
+      if (aP !== bP) return aP - bP;
+      return a.title.localeCompare(b.title);
+    }
+    const cmp = a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+    return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
+  });
+  return copy;
 }
 
 const TIER_META: Record<UrgencyTier, { label: string; color: string; bg: string }> = {
@@ -65,6 +157,7 @@ export function BacklogView({
   const [track, setTrack] = useState<string>("all");
   const [mode, setMode] = useState<string>("all");
   const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<TaskSortOption>("updated_desc");
   const [groupBy, setGroupBy] = useState<"queue" | "project">("queue");
 
   // Deadline backfill modal state
@@ -83,6 +176,7 @@ export function BacklogView({
         track,
         mode,
         q: query.trim() || undefined,
+        sort: sortBy,
       })
       .then((res) => {
         if (active) setTasks(res.tasks);
@@ -94,19 +188,26 @@ export function BacklogView({
     return () => {
       active = false;
     };
-  }, [status, project, track, mode, query, refreshKey]);
+  }, [status, project, track, mode, query, sortBy, refreshKey]);
+
+  const activeSortMeta =
+    SORT_OPTIONS.find((opt) => opt.value === sortBy) ?? SORT_OPTIONS[0];
+
+  const sortedTasks = useMemo(() => sortTasks(tasks, sortBy), [tasks, sortBy]);
 
   const grouped = useMemo(() => {
-    if (groupBy === "queue") return [{ label: "Priority Queue", items: tasks }];
+    if (groupBy === "queue") {
+      return [{ label: `Backlog · ${activeSortMeta.label}`, items: sortedTasks }];
+    }
     const map = new Map<string, TaskItem[]>();
-    for (const t of tasks) {
+    for (const t of sortedTasks) {
       const k = t.project || "Unassigned";
       const list = map.get(k) || [];
       list.push(t);
       map.set(k, list);
     }
     return Array.from(map.entries()).map(([label, items]) => ({ label, items }));
-  }, [tasks, groupBy]);
+  }, [sortedTasks, groupBy, activeSortMeta.label]);
 
   const openBackfillPreview = async () => {
     setBackfillOpen(true);
@@ -151,7 +252,7 @@ export function BacklogView({
             Backlog &amp; Queue
           </h1>
           <p className="mt-1.5 text-xs" style={{ color: "var(--ink-secondary)" }}>
-            Ordered by deadline urgency, project priority, and backlog age
+            {activeSortMeta.subtitle}
           </p>
         </div>
 
@@ -278,6 +379,34 @@ export function BacklogView({
           <option value="flex">Flex</option>
           <option value="contiguous_preferred">Contiguous</option>
         </select>
+
+        {/* Sort */}
+        <div
+          className="flex items-center gap-1.5 rounded-lg border px-2 py-1"
+          style={{
+            backgroundColor: "var(--bg-input)",
+            borderColor: "var(--border-default)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <ArrowUpDown className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />
+          <select
+            aria-label="Sort backlog tasks"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as TaskSortOption)}
+            className="bg-transparent py-0.5 text-xs focus:outline-none cursor-pointer"
+            style={{
+              backgroundColor: "var(--bg-input)",
+              color: "var(--ink-primary)",
+            }}
+          >
+            {SORT_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                Sort: {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
 
         {/* Grouping */}
         <div

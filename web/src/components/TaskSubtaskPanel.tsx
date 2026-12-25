@@ -7,6 +7,7 @@ import type { DelegationMode, GraphEdge, GraphNode, GraphNodeStatus } from "../t
 interface TaskSubtaskPanelProps {
   taskId: string;
   project?: string | null;
+  onMutated?: () => void;
   onToast: (kind: "success" | "error" | "info", title: string, detail?: string) => void;
 }
 
@@ -28,7 +29,7 @@ function NodeStatusIcon({ status }: { status: GraphNodeStatus }) {
   return <Circle className="h-3.5 w-3.5 shrink-0" style={{ color: "var(--ink-muted)" }} />;
 }
 
-export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelProps) {
+export function TaskSubtaskPanel({ taskId, project, onMutated, onToast }: TaskSubtaskPanelProps) {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [loading, setLoading] = useState(true);
@@ -127,6 +128,7 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
         reason: `Status changed to ${next} from Task Inspector`,
       });
       await loadSubtasks();
+      onMutated?.();
     } catch (err) {
       onToast("error", "Could not update subtask", err instanceof Error ? err.message : String(err));
     } finally {
@@ -154,6 +156,7 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
       await api.updateGraphNode(node.id, payload);
       setDonePromptNodeId(null);
       await loadSubtasks();
+      onMutated?.();
     } catch (err) {
       onToast("error", "Could not mark subtask done", err instanceof Error ? err.message : String(err));
     } finally {
@@ -179,6 +182,7 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
       setAdding(false);
       onToast("success", "Subtask added to Task Graph");
       await loadSubtasks();
+      onMutated?.();
     } catch (err) {
       onToast("error", "Could not add subtask", err instanceof Error ? err.message : String(err));
     } finally {
@@ -279,7 +283,8 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
           {orderedRows.map(({ node, depth }) => (
             <div key={node.id} style={{ marginLeft: `${Math.min(depth, 4) * 14}px` }}>
               <div
-                className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors hover:border-[var(--border-default)]"
+                onClick={() => setSelectedSubtaskId(node.id)}
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)]"
                 style={{
                   backgroundColor: "var(--bg-elevated)",
                   borderColor:
@@ -290,10 +295,13 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
                 <button
                   type="button"
                   disabled={updatingStatus}
-                  onClick={() => handleStatusButtonClick(node)}
-                  title={`Advance status (currently ${node.status} → ${NEXT_STATUS[node.status] || "done"})`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleStatusButtonClick(node);
+                  }}
+                  title={`Change status (currently ${node.status} → ${NEXT_STATUS[node.status] || "done"})`}
                   aria-label={`Change status of ${node.title}`}
-                  className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
+                  className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-surface)] cursor-pointer disabled:opacity-50"
                 >
                   <NodeStatusIcon status={node.status} />
                 </button>
@@ -301,7 +309,10 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
                 {/* Clicking row/title opens Subtask Detail Drawer (never toggles status) */}
                 <button
                   type="button"
-                  onClick={() => setSelectedSubtaskId(node.id)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedSubtaskId(node.id);
+                  }}
                   title="Inspect subtask details, plan, and version history"
                   className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left cursor-pointer"
                 >
@@ -423,7 +434,10 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
         edges={edges}
         onClose={() => setSelectedSubtaskId(null)}
         onSelectNode={(id) => setSelectedSubtaskId(id)}
-        onUpdated={loadSubtasks}
+        onUpdated={async () => {
+          await loadSubtasks();
+          onMutated?.();
+        }}
         onToast={onToast}
       />
     </div>

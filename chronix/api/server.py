@@ -393,6 +393,8 @@ def make_handler(
                         track=(qs.get("track") or [None])[0] or None,
                         mode=(qs.get("mode") or [None])[0] or None,
                         q=(qs.get("q") or [None])[0] or None,
+                        sort=(qs.get("sort") or [None])[0] or None,
+                        graph_store=_get_graph_store(),
                     )
                     self._send_json(_status_for_result(res), res)
                     return

@@ -94,6 +94,7 @@ export const api = {
     track?: string;
     mode?: string;
     q?: string;
+    sort?: string;
   }) => {
     const params = new URLSearchParams();
     if (opts?.project) params.set("project", opts.project);
@@ -101,6 +102,7 @@ export const api = {
     if (opts?.track && opts.track !== "all") params.set("track", opts.track);
     if (opts?.mode && opts.mode !== "all") params.set("mode", opts.mode);
     if (opts?.q) params.set("q", opts.q);
+    if (opts?.sort) params.set("sort", opts.sort);
     const q = params.toString();
     return request<{
       ok: boolean;
