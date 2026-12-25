@@ -1785,26 +1785,10 @@ def add_command(args: list[str]) -> int:
         return 1
 
     if clean_pr_url:
-        configured_sources = {(s.project_name, s.type, s.source_id) for s in all_sources}
-        loaded_sources = {
-            (p.project_context.project_name, p.project_context.source, p.project_context.document_id)
-            for p in _context.projects
-        }
-        if not configured_sources.issubset(loaded_sources):
-            sync_rc = sync_command([])
-            loaded_sources = {
-                (p.project_context.project_name, p.project_context.source, p.project_context.document_id)
-                for p in _context.projects
-            }
-            if sync_rc != 0 or not configured_sources.issubset(loaded_sources):
-                missing = sorted(
-                    f"{proj} ({stype})" for proj, stype, _ in configured_sources - loaded_sources
-                )
-                print_error(
-                    "Cannot validate PR URL uniqueness because one or more configured sources "
-                    f"failed to sync: {', '.join(missing) or 'unknown source'}."
-                )
-                return 1
+        sync_err = _ensure_all_sources_loaded_for_pr_check(config)
+        if sync_err:
+            print_error(sync_err)
+            return 1
         conflict = _find_duplicate_pr_url_task(clean_pr_url)
         if conflict is not None:
             print_error(
@@ -2252,6 +2236,11 @@ def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -
         print_error(f"Failed to load configuration: {e}")
         return 1
 
+    pr_err = _validate_and_normalize_task_update_pr_url(update, task_id, config)
+    if pr_err:
+        print_error(pr_err)
+        return 1
+
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
         if not config.all_sources():
@@ -2289,6 +2278,72 @@ def _find_duplicate_ref_task(ref_value: str, task_id: str) -> Optional[Task]:
         t = agg_task.task
         if t.ref == ref_value and t.id != task_id:
             return t
+    return None
+
+
+def _ensure_all_sources_loaded_for_pr_check(config) -> Optional[str]:
+    """Ensure every configured source across all projects is loaded in ``_context.projects``."""
+    all_sources = config.all_sources() if hasattr(config, "all_sources") else []
+    configured_sources = {(s.project_name, s.type, s.source_id) for s in all_sources}
+    if not configured_sources:
+        return None
+    loaded_sources = {
+        (p.project_context.project_name, p.project_context.source, p.project_context.document_id)
+        for p in _context.projects
+    }
+    if not configured_sources.issubset(loaded_sources):
+        sync_rc = sync_command([])
+        loaded_sources = {
+            (p.project_context.project_name, p.project_context.source, p.project_context.document_id)
+            for p in _context.projects
+        }
+        if sync_rc != 0 or not configured_sources.issubset(loaded_sources):
+            missing = sorted(
+                f"{proj} ({stype})" for proj, stype, _ in configured_sources - loaded_sources
+            )
+            return (
+                "Cannot validate PR URL uniqueness because one or more configured sources "
+                f"failed to sync: {', '.join(missing) or 'unknown source'}."
+            )
+    return None
+
+
+def _validate_and_normalize_task_update_pr_url(
+    update,
+    task_id: Optional[str],
+    config,
+) -> Optional[str]:
+    """Normalize any pr_url in ``update.metadata`` and reject duplicates across all sources."""
+    from chronix.core.metadata import KEY_PR_URL, normalize_pr_url
+
+    pr_keys = [k for k in list(update.metadata.keys()) if k.strip().lower() == KEY_PR_URL]
+    if not pr_keys:
+        return None
+    raw_value = update.metadata[pr_keys[-1]]
+    for k in pr_keys:
+        del update.metadata[k]
+
+    try:
+        clean_pr_url = normalize_pr_url(raw_value)
+    except ValueError as e:
+        return str(e)
+
+    if clean_pr_url is None:
+        if KEY_PR_URL not in update.metadata_remove:
+            update.metadata_remove.append(KEY_PR_URL)
+        return None
+
+    sync_err = _ensure_all_sources_loaded_for_pr_check(config)
+    if sync_err:
+        return sync_err
+
+    conflict = _find_duplicate_pr_url_task(clean_pr_url, exclude_task_id=task_id)
+    if conflict is not None:
+        return (
+            f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+            f"(id={conflict.id}); each feature must have its own PR."
+        )
+    update.metadata[KEY_PR_URL] = clean_pr_url
     return None
 
 

@@ -18,6 +18,7 @@ from typing import Any, Optional
 from chronix.cli.commands import (
     _configured_tz,
     _context,
+    _ensure_all_sources_loaded_for_pr_check,
     _find_duplicate_pr_url_task,
     _find_duplicate_ref_task,
     _find_task_in_context,
@@ -146,6 +147,9 @@ def add_task(
         context_error = _ensure_write_context()
         if context_error is not None:
             return context_error
+        source_err = _ensure_all_sources_loaded_for_pr_check(config)
+        if source_err is not None:
+            return command_error(source_err)
         conflict = _find_duplicate_pr_url_task(clean_pr_url)
         if conflict is not None:
             return validation_error(
@@ -250,6 +254,7 @@ def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: 
 
 def _validate_and_normalize_pr_url_metadata(
     update: TaskUpdate,
+    config,
     *,
     exclude_task_id: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
@@ -274,6 +279,9 @@ def _validate_and_normalize_pr_url_metadata(
     context_error = _ensure_write_context()
     if context_error is not None:
         return context_error
+    source_err = _ensure_all_sources_loaded_for_pr_check(config)
+    if source_err is not None:
+        return command_error(source_err)
     conflict = _find_duplicate_pr_url_task(clean_pr_url, exclude_task_id=exclude_task_id)
     if conflict is not None:
         return validation_error(
@@ -418,7 +426,7 @@ def update_task(
     if metadata_remove:
         update.metadata_remove.extend(metadata_remove)
 
-    pr_err = _validate_and_normalize_pr_url_metadata(update, exclude_task_id=task_id)
+    pr_err = _validate_and_normalize_pr_url_metadata(update, config, exclude_task_id=task_id)
     if pr_err is not None:
         return pr_err
 
@@ -520,7 +528,7 @@ def set_metadata(
         )
     config = _load_config()
     update = TaskUpdate(metadata=dict(metadata or {}), metadata_remove=list(remove_keys or []))
-    pr_err = _validate_and_normalize_pr_url_metadata(update, exclude_task_id=task_id)
+    pr_err = _validate_and_normalize_pr_url_metadata(update, config, exclude_task_id=task_id)
     if pr_err is not None:
         return pr_err
     return _apply_update("set_metadata", task_id, update, source_token, config)
