@@ -78,10 +78,12 @@ export function TaskInspectorDrawer({
   const [refVal, setRefVal] = useState("");
   const [depends, setDepends] = useState("");
 
-  // Track loaded task ID and dirty state so background refreshes (e.g. subtask edits)
-  // never clobber unsaved edits in the parent task form.
+  // Track loaded task ID, dirty state, and explicit post-save resets so background
+  // refreshes (e.g. subtask edits) never clobber unsaved parent form fields, while
+  // successful saves always sync to the backend's canonical values.
   const loadedTaskIdRef = useRef<string | null>(null);
   const dirtyRef = useRef(false);
+  const forceResetFormRef = useRef(false);
 
   const dirty =
     task !== null &&
@@ -99,12 +101,14 @@ export function TaskInspectorDrawer({
   useEffect(() => {
     if (!taskId) {
       loadedTaskIdRef.current = null;
+      forceResetFormRef.current = false;
       setTask(null);
       return;
     }
     let active = true;
     const switchingTask = loadedTaskIdRef.current !== taskId;
     if (switchingTask) {
+      forceResetFormRef.current = false;
       setTask((prev) => (prev && prev.id === taskId ? prev : null));
       setConfirmDelete(false);
     }
@@ -114,7 +118,9 @@ export function TaskInspectorDrawer({
       .then((res) => {
         if (!active) return;
         const t = res.task;
-        const shouldResetForm = loadedTaskIdRef.current !== taskId || !dirtyRef.current;
+        const shouldResetForm =
+          loadedTaskIdRef.current !== taskId || forceResetFormRef.current || !dirtyRef.current;
+        forceResetFormRef.current = false;
         loadedTaskIdRef.current = taskId;
         setTask(t);
         if (shouldResetForm) {
@@ -174,7 +180,7 @@ export function TaskInspectorDrawer({
       if (Object.keys(payload).length === 0) return;
 
       await api.updateTask(task.id, payload);
-      dirtyRef.current = false;
+      forceResetFormRef.current = true;
       onToast("success", "Task updated");
       onMutated();
     } catch (err) {
