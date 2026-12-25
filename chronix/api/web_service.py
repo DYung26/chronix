@@ -7,7 +7,9 @@ affected project so the Web UI always sees authoritative state.
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -57,10 +59,11 @@ def _compute_task_updated_at(
     task: Task,
     *,
     graph_updated_at: Optional[datetime] = None,
+    recorded_updated_at: Optional[datetime] = None,
 ) -> Optional[datetime]:
     """Compute the latest known modification/activity timestamp for a task."""
     candidates: list[datetime] = []
-    for dt in (task.created, task.active_since, graph_updated_at):
+    for dt in (task.created, task.active_since, graph_updated_at, recorded_updated_at):
         if dt is not None:
             candidates.append(dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc))
     for session in task.sessions:
@@ -175,6 +178,7 @@ def serialize_rich_task(
     queue_length: Optional[int] = None,
     now: Optional[datetime] = None,
     graph_updated_at: Optional[datetime] = None,
+    recorded_updated_at: Optional[datetime] = None,
 ) -> dict[str, Any]:
     """Serialize a Task with rich metadata for the Web UI."""
     now = now or datetime.now(timezone.utc)
@@ -186,7 +190,11 @@ def serialize_rich_task(
     eff = task.effective_deadline
     is_overdue = bool(eff and not task.completed and eff < now)
     created_iso = task.created.isoformat() if task.created else None
-    updated_dt = _compute_task_updated_at(task, graph_updated_at=graph_updated_at)
+    updated_dt = _compute_task_updated_at(
+        task,
+        graph_updated_at=graph_updated_at,
+        recorded_updated_at=recorded_updated_at,
+    )
     updated_iso = updated_dt.isoformat() if updated_dt else None
 
     return {
@@ -425,10 +433,61 @@ def _serialize_sync_conflicts(aggregator: TaskAggregator) -> list[dict[str, Any]
 class WebAppService:
     """High-level thread-safe service for the Chronix Web UI API."""
 
-    def __init__(self, *, demo_mode: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        demo_mode: bool = False,
+        modified_store_path: Optional[Path] = None,
+    ) -> None:
         self.demo_mode = demo_mode
         self._lock = threading.RLock()
         self._pending_oauth: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._modified_store_path = (
+            modified_store_path
+            if modified_store_path is not None
+            else Path.home() / ".config" / "chronix" / "task_modified_at.json"
+        )
+        self._task_modified_at: dict[str, str] = self._load_task_modified_at()
+
+    def _load_task_modified_at(self) -> dict[str, str]:
+        try:
+            if self._modified_store_path.exists():
+                raw = json.loads(self._modified_store_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    return {str(k): str(v) for k, v in raw.items() if k and v}
+        except Exception:
+            logger.debug("Could not load task_modified_at store", exc_info=True)
+        return {}
+
+    def _save_task_modified_at(self) -> None:
+        try:
+            self._modified_store_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._modified_store_path.with_suffix(".json.tmp")
+            tmp_path.write_text(
+                json.dumps(self._task_modified_at, sort_keys=True),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, self._modified_store_path)
+        except Exception:
+            logger.debug("Could not persist task_modified_at store", exc_info=True)
+
+    def _record_task_modified(self, task_id: Optional[str], when: Optional[datetime] = None) -> None:
+        if not task_id:
+            return
+        dt = when or datetime.now(timezone.utc)
+        dt_utc = dt.astimezone(timezone.utc) if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+        self._task_modified_at[task_id] = dt_utc.isoformat()
+        self._save_task_modified_at()
+
+    def _forget_task_modified(self, task_id: Optional[str]) -> None:
+        if task_id and task_id in self._task_modified_at:
+            self._task_modified_at.pop(task_id, None)
+            self._save_task_modified_at()
+
+    def _get_recorded_updated_at(self, task_id: Optional[str]) -> Optional[datetime]:
+        if not task_id:
+            return None
+        return _parse_iso_datetime(self._task_modified_at.get(task_id))
 
     def _config(self) -> ChronixConfig:
         if _context.config is not None:
@@ -832,6 +891,7 @@ class WebAppService:
                     queue_length=incomplete_count,
                     now=now,
                     graph_updated_at=graph_updated_by_task.get(t.id) if t.id else None,
+                    recorded_updated_at=self._get_recorded_updated_at(t.id),
                 )
                 for t in filtered
             ]
@@ -922,7 +982,7 @@ class WebAppService:
             if not duration:
                 return {"ok": False, "error": "validation_error", "message": "Duration is required (e.g. 1h, 30m)."}
 
-            return tools_write.add_task(
+            res = tools_write.add_task(
                 duration=duration,
                 title=title,
                 source_token=payload.get("project") or payload.get("source_token") or None,
@@ -940,10 +1000,13 @@ class WebAppService:
                 assigned_agent=payload.get("assigned_agent") or None,
                 pr_url=payload.get("pr_url") or None,
             )
+            if res.get("ok"):
+                self._record_task_modified(res.get("task_id"))
+            return res
 
     def update_task(self, task_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            return tools_write.update_task(
+            res = tools_write.update_task(
                 task_id=task_id,
                 source_token=payload.get("source_token") or None,
                 title=payload.get("title"),
@@ -963,6 +1026,9 @@ class WebAppService:
                 metadata=payload.get("metadata"),
                 metadata_remove=payload.get("metadata_remove"),
             )
+            if res.get("ok"):
+                self._record_task_modified(res.get("task_id") or task_id)
+            return res
 
     def list_orchestration_providers(self) -> dict[str, Any]:
         with self._lock:
@@ -979,7 +1045,10 @@ class WebAppService:
 
     def delete_task(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
         with self._lock:
-            return tools_write.delete_task(task_id=task_id, source_token=source_token)
+            res = tools_write.delete_task(task_id=task_id, source_token=source_token)
+            if res.get("ok"):
+                self._forget_task_modified(task_id)
+            return res
 
     def mark_done(
         self,
@@ -988,19 +1057,28 @@ class WebAppService:
         graph_store: Optional[Any] = None,
     ) -> dict[str, Any]:
         with self._lock:
-            return tools_write._mark_done_impl(
+            res = tools_write._mark_done_impl(
                 task_id=task_id,
                 source_token=source_token,
                 graph_store=graph_store,
             )
+            if res.get("ok"):
+                self._record_task_modified(res.get("task_id") or task_id)
+            return res
 
     def mark_undone(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
         with self._lock:
-            return tools_write.mark_undone(task_id=task_id, source_token=source_token)
+            res = tools_write.mark_undone(task_id=task_id, source_token=source_token)
+            if res.get("ok"):
+                self._record_task_modified(res.get("task_id") or task_id)
+            return res
 
     def pause_task(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
         with self._lock:
-            return tools_write.pause_task(task_id=task_id, source_token=source_token)
+            res = tools_write.pause_task(task_id=task_id, source_token=source_token)
+            if res.get("ok"):
+                self._record_task_modified(res.get("task_id") or task_id)
+            return res
 
     def pause_all_tasks(self) -> dict[str, Any]:
         with self._lock:
@@ -1015,13 +1093,17 @@ class WebAppService:
                 res = tools_write.pause_task(task_id=task.id)
                 if res.get("ok"):
                     paused.append(task.id)
+                    self._record_task_modified(task.id)
                 else:
                     failed.append({"task_id": task.id, "message": str(res.get("message") or res.get("error") or "pause failed")})
             return {"ok": True, "count": len(paused), "paused": paused, "failed": failed}
 
     def resume_task(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
         with self._lock:
-            return tools_write.resume_task(task_id=task_id, source_token=source_token)
+            res = tools_write.resume_task(task_id=task_id, source_token=source_token)
+            if res.get("ok"):
+                self._record_task_modified(res.get("task_id") or task_id)
+            return res
 
     def list_projects(self) -> dict[str, Any]:
         with self._lock:

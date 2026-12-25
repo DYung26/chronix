@@ -152,3 +152,33 @@ def test_graph_store_node_updated_at_propagates_to_updated_desc(tmp_path: Path) 
 
     ordered = _sort_serialized_tasks([mid_task, old_task], "updated_desc")
     assert ordered[0]["id"] == "t-old"
+
+
+def test_recorded_task_edit_persists_and_updates_updated_at(tmp_path: Path) -> None:
+    store_file = tmp_path / "task_modified_at.json"
+    svc = WebAppService(modified_store_path=store_file)
+
+    d_old = datetime(2026, 1, 1, 0, 0, tzinfo=timezone.utc)
+    d_mid = datetime(2026, 6, 1, 0, 0, tzinfo=timezone.utc)
+    d_edit = datetime(2026, 12, 25, 14, 0, tzinfo=timezone.utc)
+
+    svc._record_task_modified("t-old", when=d_edit)
+    assert store_file.exists()
+
+    # Reload from disk into a fresh service instance
+    svc_reloaded = WebAppService(modified_store_path=store_file)
+    recorded = svc_reloaded._get_recorded_updated_at("t-old")
+    assert recorded == d_edit
+
+    old_task = serialize_rich_task(
+        _make_task("t-old", "Edited old task", created=d_old),
+        recorded_updated_at=recorded,
+    )
+    mid_task = serialize_rich_task(
+        _make_task("t-mid", "Unedited newer task", created=d_mid),
+    )
+
+    assert old_task["updated_at"] == d_edit.isoformat()
+    ordered = _sort_serialized_tasks([mid_task, old_task], "updated_desc")
+    assert ordered[0]["id"] == "t-old"
+

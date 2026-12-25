@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -78,30 +78,56 @@ export function TaskInspectorDrawer({
   const [refVal, setRefVal] = useState("");
   const [depends, setDepends] = useState("");
 
+  // Track loaded task ID and dirty state so background refreshes (e.g. subtask edits)
+  // never clobber unsaved edits in the parent task form.
+  const loadedTaskIdRef = useRef<string | null>(null);
+  const dirtyRef = useRef(false);
+
+  const dirty =
+    task !== null &&
+    (title !== task.title ||
+      duration !== task.duration ||
+      description !== (task.description || "") ||
+      externalDeadline !== toLocalInputValue(task.deadline_external) ||
+      userDeadline !== toLocalInputValue(task.deadline_user) ||
+      mode !== task.execution_mode ||
+      track !== task.track ||
+      refVal !== (task.ref || "") ||
+      depends !== task.depends_on.join(", "));
+  dirtyRef.current = dirty;
+
   useEffect(() => {
     if (!taskId) {
+      loadedTaskIdRef.current = null;
       setTask(null);
       return;
     }
     let active = true;
-    setTask((prev) => (prev && prev.id === taskId ? prev : null));
+    const switchingTask = loadedTaskIdRef.current !== taskId;
+    if (switchingTask) {
+      setTask((prev) => (prev && prev.id === taskId ? prev : null));
+      setConfirmDelete(false);
+    }
     setLoading(true);
-    setConfirmDelete(false);
     api
       .getTask(taskId)
       .then((res) => {
         if (!active) return;
         const t = res.task;
+        const shouldResetForm = loadedTaskIdRef.current !== taskId || !dirtyRef.current;
+        loadedTaskIdRef.current = taskId;
         setTask(t);
-        setTitle(t.title);
-        setDuration(t.duration);
-        setDescription(t.description || "");
-        setExternalDeadline(toLocalInputValue(t.deadline_external));
-        setUserDeadline(toLocalInputValue(t.deadline_user));
-        setMode(t.execution_mode);
-        setTrack(t.track);
-        setRefVal(t.ref || "");
-        setDepends(t.depends_on.join(", "));
+        if (shouldResetForm) {
+          setTitle(t.title);
+          setDuration(t.duration);
+          setDescription(t.description || "");
+          setExternalDeadline(toLocalInputValue(t.deadline_external));
+          setUserDeadline(toLocalInputValue(t.deadline_user));
+          setMode(t.execution_mode);
+          setTrack(t.track);
+          setRefVal(t.ref || "");
+          setDepends(t.depends_on.join(", "));
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -117,18 +143,6 @@ export function TaskInspectorDrawer({
   }, [taskId, refreshKey]);
 
   if (!taskId) return null;
-
-  const dirty =
-    task !== null &&
-    (title !== task.title ||
-      duration !== task.duration ||
-      description !== (task.description || "") ||
-      externalDeadline !== toLocalInputValue(task.deadline_external) ||
-      userDeadline !== toLocalInputValue(task.deadline_user) ||
-      mode !== task.execution_mode ||
-      track !== task.track ||
-      refVal !== (task.ref || "") ||
-      depends !== task.depends_on.join(", "));
 
   const handleSave = async () => {
     if (!task) return;
@@ -160,6 +174,7 @@ export function TaskInspectorDrawer({
       if (Object.keys(payload).length === 0) return;
 
       await api.updateTask(task.id, payload);
+      dirtyRef.current = false;
       onToast("success", "Task updated");
       onMutated();
     } catch (err) {
