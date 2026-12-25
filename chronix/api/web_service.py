@@ -833,8 +833,22 @@ class WebAppService:
         with self._lock:
             return tools_write.delete_task(task_id=task_id, source_token=source_token)
 
-    def mark_done(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
+    def mark_done(
+        self,
+        task_id: str,
+        source_token: Optional[str] = None,
+        graph_store: Optional[Any] = None,
+    ) -> dict[str, Any]:
         with self._lock:
+            if graph_store is not None:
+                subtask_err = graph_store.format_incomplete_subtasks_error(task_id)
+                if subtask_err:
+                    return {
+                        "ok": False,
+                        "error": "validation_error",
+                        "field": "task_id",
+                        "message": subtask_err,
+                    }
             return tools_write.mark_done(task_id=task_id, source_token=source_token)
 
     def mark_undone(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:

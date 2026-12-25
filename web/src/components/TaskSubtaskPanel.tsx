@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Circle, CircleDot, GitBranch, Plus, XCircle } from "lucide-react";
 import { api } from "../api/client";
-import type { GraphNode, GraphNodeStatus } from "../types";
+import { SubtaskDetailDrawer } from "./SubtaskDetailDrawer";
+import type { DelegationMode, GraphEdge, GraphNode, GraphNodeStatus } from "../types";
 
 interface TaskSubtaskPanelProps {
   taskId: string;
@@ -29,11 +30,23 @@ function NodeStatusIcon({ status }: { status: GraphNodeStatus }) {
 
 export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelProps) {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
+  const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [parentId, setParentId] = useState<string>("");
   const [submitting, setSubmitting] = useState(false);
+
+  // Selected subtask for Detail Drawer
+  const [selectedSubtaskId, setSelectedSubtaskId] = useState<string | null>(null);
+
+  // Inline delegation_mode prompt when marking done without delegation_mode set
+  const [donePromptNodeId, setDonePromptNodeId] = useState<string | null>(null);
+  const [promptDelegationMode, setPromptDelegationMode] = useState<DelegationMode>("human");
+  const [promptProvider, setPromptProvider] = useState("maestro");
+  const [promptOrchId, setPromptOrchId] = useState("");
+  const [promptAgent, setPromptAgent] = useState("");
+  const [updatingStatus, setUpdatingStatus] = useState(false);
 
   const loadSubtasks = useCallback(async () => {
     setLoading(true);
@@ -43,8 +56,10 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
         (n) => n.root_task_id === taskId || n.id === taskId
       );
       setNodes(matching);
+      setEdges(res.edges || []);
     } catch {
       setNodes([]);
+      setEdges([]);
     } finally {
       setLoading(false);
     }
@@ -54,6 +69,8 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
     setAdding(false);
     setNewTitle("");
     setParentId("");
+    setSelectedSubtaskId(null);
+    setDonePromptNodeId(null);
     loadSubtasks();
   }, [taskId, loadSubtasks]);
 
@@ -83,23 +100,64 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
     return result;
   }, [nodes]);
 
+  const selectedNode = useMemo(
+    () => (selectedSubtaskId ? nodes.find((n) => n.id === selectedSubtaskId) ?? null : null),
+    [nodes, selectedSubtaskId]
+  );
+
   const doneCount = nodes.filter((n) => n.status === "done").length;
 
-  const handleCycleStatus = async (node: GraphNode) => {
+  const handleStatusButtonClick = async (node: GraphNode) => {
     const next = NEXT_STATUS[node.status] || "done";
+    // If transitioning to done without delegation_mode, prompt cleanly instead of silently stamping "human".
+    if (next === "done" && !node.delegation_mode) {
+      setDonePromptNodeId(node.id);
+      setPromptDelegationMode("human");
+      setPromptProvider(node.orchestration_provider || "maestro");
+      setPromptOrchId(node.orchestration_id || "");
+      setPromptAgent(node.assigned_agent || "");
+      return;
+    }
+
+    setUpdatingStatus(true);
     try {
-      const payload: Parameters<typeof api.updateGraphNode>[1] = {
+      await api.updateGraphNode(node.id, {
         status: next,
         actor: "human",
-        reason: `Cycled status to ${next} from Task Inspector`,
-      };
-      if (next === "done" && !node.delegation_mode && !node.assignee) {
-        payload.delegation_mode = "human";
-      }
-      await api.updateGraphNode(node.id, payload);
+        reason: `Status changed to ${next} from Task Inspector`,
+      });
       await loadSubtasks();
     } catch (err) {
       onToast("error", "Could not update subtask", err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const handleConfirmDoneWithDelegation = async (e: React.FormEvent, node: GraphNode) => {
+    e.preventDefault();
+    setUpdatingStatus(true);
+    try {
+      const payload: Parameters<typeof api.updateGraphNode>[1] = {
+        status: "done",
+        delegation_mode: promptDelegationMode,
+        actor: "human",
+        reason: `Marked done (${promptDelegationMode}) from Task Inspector`,
+      };
+      if (promptDelegationMode === "provider_agent") {
+        payload.orchestration_provider = promptProvider.trim() || null;
+        payload.orchestration_id = promptOrchId.trim() || null;
+        payload.assigned_agent = promptAgent.trim() || null;
+      } else if (promptDelegationMode === "internal_subagent") {
+        payload.assigned_agent = promptAgent.trim() || null;
+      }
+      await api.updateGraphNode(node.id, payload);
+      setDonePromptNodeId(null);
+      await loadSubtasks();
+    } catch (err) {
+      onToast("error", "Could not mark subtask done", err instanceof Error ? err.message : String(err));
+    } finally {
+      setUpdatingStatus(false);
     }
   };
 
@@ -219,47 +277,157 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
       ) : (
         <div className="space-y-1">
           {orderedRows.map(({ node, depth }) => (
-            <div
-              key={node.id}
-              className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs"
-              style={{
-                marginLeft: `${Math.min(depth, 4) * 14}px`,
-                backgroundColor: "var(--bg-elevated)",
-                borderColor: "var(--border-subtle)",
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => handleCycleStatus(node)}
-                title={`Click to advance status (currently ${node.status})`}
-                className="flex min-w-0 flex-1 items-center gap-2 text-left cursor-pointer"
+            <div key={node.id} style={{ marginLeft: `${Math.min(depth, 4) * 14}px` }}>
+              <div
+                className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors hover:border-[var(--border-default)]"
+                style={{
+                  backgroundColor: "var(--bg-elevated)",
+                  borderColor:
+                    selectedSubtaskId === node.id ? "var(--primary)" : "var(--border-subtle)",
+                }}
               >
-                <NodeStatusIcon status={node.status} />
-                <span
-                  className={`truncate ${node.status === "done" ? "line-through opacity-60" : ""}`}
+                {/* Dedicated status button — ONLY this changes status */}
+                <button
+                  type="button"
+                  disabled={updatingStatus}
+                  onClick={() => handleStatusButtonClick(node)}
+                  title={`Advance status (currently ${node.status} → ${NEXT_STATUS[node.status] || "done"})`}
+                  aria-label={`Change status of ${node.title}`}
+                  className="shrink-0 rounded p-0.5 hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-50"
                 >
-                  {node.title}
-                </span>
-              </button>
-              <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular text-[10px]">
-                {node.delegation_mode && (
+                  <NodeStatusIcon status={node.status} />
+                </button>
+
+                {/* Clicking row/title opens Subtask Detail Drawer (never toggles status) */}
+                <button
+                  type="button"
+                  onClick={() => setSelectedSubtaskId(node.id)}
+                  title="Inspect subtask details, plan, and version history"
+                  className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left cursor-pointer"
+                >
                   <span
-                    className="rounded px-1 py-0.5"
-                    style={{ backgroundColor: "var(--bg-surface)", color: "var(--primary)" }}
+                    className={`truncate ${node.status === "done" ? "line-through opacity-60" : ""}`}
                   >
-                    {node.delegation_mode === "provider_agent"
-                      ? `${node.orchestration_provider || "provider"}/${node.assigned_agent || "agent"}`
-                      : node.delegation_mode === "internal_subagent"
-                      ? `subagent:${node.assigned_agent || "internal"}`
-                      : "human"}
+                    {node.title}
                   </span>
-                )}
-                <span style={{ color: "var(--ink-muted)" }}>v{node.version}</span>
+                  <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular text-[10px]">
+                    {node.delegation_mode && (
+                      <span
+                        className="rounded px-1 py-0.5"
+                        style={{ backgroundColor: "var(--bg-surface)", color: "var(--primary)" }}
+                      >
+                        {node.delegation_mode === "provider_agent"
+                          ? `${node.orchestration_provider || "provider"}/${node.assigned_agent || "agent"}`
+                          : node.delegation_mode === "internal_subagent"
+                          ? `subagent:${node.assigned_agent || "internal"}`
+                          : "human"}
+                      </span>
+                    )}
+                    <span style={{ color: "var(--ink-muted)" }}>v{node.version}</span>
+                  </div>
+                </button>
               </div>
+
+              {/* Clean delegation_mode prompt when marking done without delegation_mode */}
+              {donePromptNodeId === node.id && (
+                <form
+                  onSubmit={(e) => handleConfirmDoneWithDelegation(e, node)}
+                  className="mt-1 space-y-2 rounded-lg border p-2.5 text-xs"
+                  style={{
+                    backgroundColor: "var(--bg-surface)",
+                    borderColor: "var(--primary)",
+                  }}
+                >
+                  <div className="font-mono-tabular text-[10px] font-semibold uppercase tracking-wider" style={{ color: "var(--primary)" }}>
+                    Select delegation mode to mark done
+                  </div>
+                  <select
+                    value={promptDelegationMode}
+                    onChange={(e) => setPromptDelegationMode(e.target.value as DelegationMode)}
+                    className="w-full rounded-md border px-2 py-1 text-xs focus:outline-none cursor-pointer"
+                    style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                  >
+                    <option value="human">human</option>
+                    <option value="provider_agent">provider_agent</option>
+                    <option value="internal_subagent">internal_subagent</option>
+                  </select>
+
+                  {promptDelegationMode === "provider_agent" && (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <input
+                        type="text"
+                        value={promptProvider}
+                        onChange={(e) => setPromptProvider(e.target.value)}
+                        placeholder="Provider"
+                        className="font-mono-tabular rounded-md border px-2 py-1 text-[11px] focus:outline-none"
+                        style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={promptOrchId}
+                        onChange={(e) => setPromptOrchId(e.target.value)}
+                        placeholder="Orch ID *"
+                        className="font-mono-tabular rounded-md border px-2 py-1 text-[11px] focus:outline-none"
+                        style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                      />
+                      <input
+                        type="text"
+                        required
+                        value={promptAgent}
+                        onChange={(e) => setPromptAgent(e.target.value)}
+                        placeholder="Agent *"
+                        className="font-mono-tabular rounded-md border px-2 py-1 text-[11px] focus:outline-none"
+                        style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                      />
+                    </div>
+                  )}
+
+                  {promptDelegationMode === "internal_subagent" && (
+                    <input
+                      type="text"
+                      value={promptAgent}
+                      onChange={(e) => setPromptAgent(e.target.value)}
+                      placeholder="Subagent ID (optional)"
+                      className="font-mono-tabular w-full rounded-md border px-2 py-1 text-[11px] focus:outline-none"
+                      style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                    />
+                  )}
+
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDonePromptNodeId(null)}
+                      className="rounded-md border px-2 py-1 text-[11px] cursor-pointer"
+                      style={{ borderColor: "var(--border-default)", color: "var(--ink-secondary)" }}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={updatingStatus}
+                      className="rounded-md px-2.5 py-1 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
+                      style={{ backgroundColor: "var(--live)", color: "#111214" }}
+                    >
+                      {updatingStatus ? "Saving…" : "Mark Done"}
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           ))}
         </div>
       )}
+
+      <SubtaskDetailDrawer
+        node={selectedNode}
+        allNodes={nodes}
+        edges={edges}
+        onClose={() => setSelectedSubtaskId(null)}
+        onSelectNode={(id) => setSelectedSubtaskId(id)}
+        onUpdated={loadSubtasks}
+        onToast={onToast}
+      />
     </div>
   );
 }

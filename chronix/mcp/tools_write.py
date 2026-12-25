@@ -461,7 +461,14 @@ def mark_done(task_id: str, source_token: Optional[str] = None) -> dict[str, Any
 
     If no work sessions exist and a scheduled calendar event is found, a
     session from the calendar start to now is recorded automatically.
+    Refuses to complete the task if it has incomplete subtasks in TaskGraphStore.
     """
+    from chronix.core.graph import TaskGraphStore
+
+    subtask_err = TaskGraphStore().format_incomplete_subtasks_error(task_id)
+    if subtask_err:
+        return validation_error(subtask_err, field="task_id")
+
     context_error = _ensure_write_context(source_token)
     if context_error is not None:
         return context_error
