@@ -89,6 +89,10 @@ def serialize_rich_task(
         "track": task.track,
         "resolved_track": resolve_track(task),
         "priority": task.priority,
+        "delegation_mode": task.delegation_mode,
+        "orchestration_provider": task.orchestration_provider,
+        "orchestration_id": task.orchestration_id,
+        "assigned_agent": task.assigned_agent,
         "created": task.created.isoformat() if task.created else None,
         "is_active": task.is_active,
         "is_paused": task.is_paused,
@@ -780,6 +784,10 @@ class WebAppService:
                 track=payload.get("track") or None,
                 ref=payload.get("ref") or None,
                 depends=payload.get("depends") or None,
+                delegation_mode=payload.get("delegation_mode") or None,
+                orchestration_provider=payload.get("orchestration_provider") or None,
+                orchestration_id=payload.get("orchestration_id") or None,
+                assigned_agent=payload.get("assigned_agent") or None,
             )
 
     def update_task(self, task_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -796,9 +804,26 @@ class WebAppService:
                 track=payload.get("track"),
                 ref=payload.get("ref"),
                 depends=payload.get("depends"),
+                delegation_mode=payload.get("delegation_mode"),
+                orchestration_provider=payload.get("orchestration_provider"),
+                orchestration_id=payload.get("orchestration_id"),
+                assigned_agent=payload.get("assigned_agent"),
                 metadata=payload.get("metadata"),
                 metadata_remove=payload.get("metadata_remove"),
             )
+
+    def list_orchestration_providers(self) -> dict[str, Any]:
+        with self._lock:
+            config = self._config()
+            providers = [
+                p.model_dump(mode="json")
+                for p in config.get_orchestration_providers()
+            ]
+            return {
+                "ok": True,
+                "default_provider": config.orchestration.default_provider,
+                "providers": providers,
+            }
 
     def delete_task(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
         with self._lock:

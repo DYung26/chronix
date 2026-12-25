@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
+from chronix.core.delegation import validate_delegation_fields
 from chronix.core.models import Task
 
 _UNSET = object()
@@ -35,9 +36,29 @@ class NewTask:
     track: Optional[str] = None
     ref: Optional[str] = None
     depends: Optional[str] = None
+    delegation_mode: Optional[str] = None
+    orchestration_provider: Optional[str] = None
+    orchestration_id: Optional[str] = None
+    assigned_agent: Optional[str] = None
     created: Optional[datetime] = None
     tab: Optional[str] = None
     extra: dict[str, str] = field(default_factory=dict)
+    delegation_providers: Optional[tuple[Any, ...]] = field(
+        default=None, repr=False, compare=False
+    )
+
+    def __post_init__(self) -> None:
+        mode, provider, orch_id, agent = validate_delegation_fields(
+            delegation_mode=self.delegation_mode,
+            orchestration_provider=self.orchestration_provider,
+            orchestration_id=self.orchestration_id,
+            assigned_agent=self.assigned_agent,
+            providers=self.delegation_providers,
+        )
+        object.__setattr__(self, "delegation_mode", mode)
+        object.__setattr__(self, "orchestration_provider", provider)
+        object.__setattr__(self, "orchestration_id", orch_id)
+        object.__setattr__(self, "assigned_agent", agent)
 
 
 @dataclass

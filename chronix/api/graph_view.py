@@ -273,7 +273,20 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
           </div>
           <div class="form-row">
             <input name="depends_on" placeholder="Depends on IDs (comma-separated)" />
-            <input name="assignee" placeholder="Assignee (e.g. human, agent)" />
+            <input name="assignee" placeholder="Legacy Assignee (optional)" />
+          </div>
+          <div class="form-row">
+            <select name="delegation_mode" id="add-delegation-mode">
+              <option value="">Delegation mode (unset)</option>
+              <option value="human">human</option>
+              <option value="provider_agent">provider_agent</option>
+              <option value="internal_subagent">internal_subagent</option>
+            </select>
+            <input name="orchestration_provider" placeholder="Provider (e.g. maestro, custom)" />
+          </div>
+          <div class="form-row">
+            <input name="orchestration_id" placeholder="Orchestration ID (req for provider_agent)" />
+            <input name="assigned_agent" placeholder="Assigned agent (e.g. task-planner-agent)" />
           </div>
           <textarea name="plan" rows="2" placeholder="Initial markdown plan..."></textarea>
           <textarea name="raw_prompt" rows="2" placeholder="Raw human prompt (optional)..."></textarea>
@@ -308,7 +321,20 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
                 <option value="cancelled">cancelled</option>
                 <option value="superseded">superseded</option>
               </select>
-              <input name="assignee" id="upd-assignee" placeholder="Assignee" />
+              <input name="assignee" id="upd-assignee" placeholder="Legacy Assignee" />
+            </div>
+            <div class="form-row">
+              <select name="delegation_mode" id="upd-delegation-mode">
+                <option value="">Delegation mode (unset)</option>
+                <option value="human">human</option>
+                <option value="provider_agent">provider_agent</option>
+                <option value="internal_subagent">internal_subagent</option>
+              </select>
+              <input name="orchestration_provider" id="upd-provider" placeholder="Provider (e.g. maestro)" />
+            </div>
+            <div class="form-row">
+              <input name="orchestration_id" id="upd-orchestration-id" placeholder="Orchestration ID" />
+              <input name="assigned_agent" id="upd-assigned-agent" placeholder="Assigned agent" />
             </div>
             <input name="title" id="upd-title" placeholder="Title" />
             <textarea name="plan" id="upd-plan" rows="3" placeholder="Updated plan..."></textarea>
@@ -492,11 +518,15 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       el("detail-meta").innerHTML =
         `<div>Status: <strong>${node.status}</strong></div>` +
         `<div>Project: <strong>${node.project || "-"}</strong></div>` +
+        `<div>Delegation: <strong>${node.delegation_mode || "-"}</strong></div>` +
+        `<div>Provider: <strong>${node.orchestration_provider || "-"}</strong></div>` +
+        `<div>Orchestration ID: <strong>${node.orchestration_id || "-"}</strong></div>` +
+        `<div>Assigned Agent: <strong>${node.assigned_agent || "-"}</strong></div>` +
         `<div>Assignee: <strong>${node.assignee || "-"}</strong></div>` +
         `<div>Progress: <strong>${graphNode.done_count ?? 0}/${graphNode.total_count ?? 1} (${graphNode.percent_complete ?? 0}%)</strong></div>` +
         `<div>Parent: <strong>${node.parent_id || "root"}</strong></div>` +
         `<div>Depends on: <strong>${deps}</strong></div>` +
-        `<div>Discovered from: <strong>${node.discovered_from || "-"}</strong></div>` +
+        `<div>Blocked by: <strong>${(graphNode.blocked_by || []).join(", ") || "none"}</strong></div>` +
         `<div>Root task: <strong>${node.root_task_id || "-"}</strong></div>`;
 
       el("detail-plan").textContent = node.plan || "(no plan yet)";
@@ -511,6 +541,10 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       el("upd-status").value = node.status;
       el("upd-title").value = node.title;
       el("upd-assignee").value = node.assignee || "";
+      el("upd-delegation-mode").value = node.delegation_mode || "";
+      el("upd-provider").value = node.orchestration_provider || "";
+      el("upd-orchestration-id").value = node.orchestration_id || "";
+      el("upd-assigned-agent").value = node.assigned_agent || "";
       el("upd-plan").value = node.plan || "";
       el("upd-raw-prompt").value = node.raw_prompt || "";
       el("upd-reason").value = "";
@@ -546,6 +580,10 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       parent_id: fd.get("parent_id").toString().trim() || null,
       depends_on: depsRaw ? depsRaw.split(",").map((s) => s.trim()).filter(Boolean) : [],
       assignee: fd.get("assignee").toString().trim() || null,
+      delegation_mode: fd.get("delegation_mode").toString().trim() || null,
+      orchestration_provider: fd.get("orchestration_provider").toString().trim() || null,
+      orchestration_id: fd.get("orchestration_id").toString().trim() || null,
+      assigned_agent: fd.get("assigned_agent").toString().trim() || null,
       plan: fd.get("plan").toString(),
       raw_prompt: fd.get("raw_prompt").toString(),
     };
@@ -571,6 +609,10 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       title: el("upd-title").value.trim(),
       status: el("upd-status").value,
       assignee: el("upd-assignee").value.trim() || null,
+      delegation_mode: el("upd-delegation-mode").value.trim() || null,
+      orchestration_provider: el("upd-provider").value.trim() || null,
+      orchestration_id: el("upd-orchestration-id").value.trim() || null,
+      assigned_agent: el("upd-assigned-agent").value.trim() || null,
       plan: el("upd-plan").value,
       raw_prompt: el("upd-raw-prompt").value,
       reason: el("upd-reason").value.trim(),

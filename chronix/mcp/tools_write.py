@@ -25,13 +25,18 @@ from chronix.cli.commands import (
     _resolve_edit_source,
     _resync_project_sources,
 )
+from chronix.core.delegation import validate_delegation_fields
 from chronix.core.metadata import parse_deadline, parse_duration
 from chronix.core.models import WorkSession, generate_task_id
 from chronix.core.metadata import (
     KEY_ACTIVE_SINCE,
     KEY_ACTUAL_DURATION,
+    KEY_ASSIGNED_AGENT,
     KEY_DEADLINE_COMPUTED,
+    KEY_DELEGATION_MODE,
     KEY_DEPENDS,
+    KEY_ORCHESTRATION_ID,
+    KEY_ORCHESTRATION_PROVIDER,
     KEY_REF,
     KEY_SESSIONS,
     serialize_active_since,
@@ -81,6 +86,10 @@ def add_task(
     track: Optional[str] = None,
     ref: Optional[str] = None,
     depends: Optional[str] = None,
+    delegation_mode: Optional[str] = None,
+    orchestration_provider: Optional[str] = None,
+    orchestration_id: Optional[str] = None,
+    assigned_agent: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new task in a project's source.
 
@@ -91,6 +100,9 @@ def add_task(
     it, the task goes into the first tab with a TASKS section.
     `external_deadline` and `user_deadline` are ISO-8601. `mode` is one of
     atomic/flex/contiguous_preferred; `track` is one of auto/primary/secondary.
+    `delegation_mode` is one of human/provider_agent/internal_subagent; when
+    `provider_agent` (or when `orchestration_provider` is given), both
+    `orchestration_id` and `assigned_agent` are required by default.
     """
     try:
         parsed_duration = parse_duration(duration)
@@ -108,6 +120,18 @@ def add_task(
         config = _load_config()
     except Exception as e:
         return command_error(f"Failed to load configuration: {e}")
+
+    providers = tuple(config.get_orchestration_providers())
+    try:
+        clean_del_mode, clean_provider, clean_orch_id, clean_agent = validate_delegation_fields(
+            delegation_mode=delegation_mode,
+            orchestration_provider=orchestration_provider,
+            orchestration_id=orchestration_id,
+            assigned_agent=assigned_agent,
+            providers=providers,
+        )
+    except ValueError as e:
+        return validation_error(str(e), field="delegation_mode")
 
     tz = _configured_tz(config)
     try:
@@ -148,13 +172,28 @@ def add_task(
                 track=track,
                 ref=ref,
                 depends=depends,
+                delegation_mode=clean_del_mode,
+                orchestration_provider=clean_provider,
+                orchestration_id=clean_orch_id,
+                assigned_agent=clean_agent,
+                delegation_providers=providers,
             ),
         )
         _resync_project_sources(source.project_name, config)
     except Exception as e:
         return command_error(f"Failed to add task: {e}")
 
-    return {"ok": True, "task_id": task_id, "title": title, "source_id": source.source_id, "project_name": source.project_name}
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "title": title,
+        "source_id": source.source_id,
+        "project_name": source.project_name,
+        "delegation_mode": clean_del_mode,
+        "orchestration_provider": clean_provider,
+        "orchestration_id": clean_orch_id,
+        "assigned_agent": clean_agent,
+    }
 
 
 def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: Optional[str], config) -> dict[str, Any]:
@@ -198,6 +237,10 @@ def update_task(
     track: Optional[str] = None,
     ref: Optional[str] = None,
     depends: Optional[str] = None,
+    delegation_mode: Optional[str] = None,
+    orchestration_provider: Optional[str] = None,
+    orchestration_id: Optional[str] = None,
+    assigned_agent: Optional[str] = None,
     metadata: Optional[dict[str, str]] = None,
     metadata_remove: Optional[list[str]] = None,
 ) -> dict[str, Any]:
@@ -258,6 +301,51 @@ def update_task(
         update.metadata[KEY_REF] = new_ref
     if depends is not None:
         update.metadata[KEY_DEPENDS] = "" if depends == "-" else depends
+
+    delegation_touched = any(
+        v is not None
+        for v in (delegation_mode, orchestration_provider, orchestration_id, assigned_agent)
+    )
+    if delegation_touched:
+        existing = _find_task_in_context(task_id)
+        cur_mode = existing.delegation_mode if existing else None
+        cur_provider = existing.orchestration_provider if existing else None
+        cur_orch_id = existing.orchestration_id if existing else None
+        cur_agent = existing.assigned_agent if existing else None
+
+        next_mode = (None if delegation_mode in ("-", "") else delegation_mode) if delegation_mode is not None else cur_mode
+        next_provider = (None if orchestration_provider in ("-", "") else orchestration_provider) if orchestration_provider is not None else cur_provider
+        next_orch_id = (None if orchestration_id in ("-", "") else orchestration_id) if orchestration_id is not None else cur_orch_id
+        next_agent = (None if assigned_agent in ("-", "") else assigned_agent) if assigned_agent is not None else cur_agent
+
+        if delegation_mode is not None and next_mode in ("human", "internal_subagent", None):
+            if orchestration_provider is None:
+                next_provider = None
+            if orchestration_id is None:
+                next_orch_id = None
+
+        try:
+            clean_mode, clean_provider, clean_orch_id, clean_agent = validate_delegation_fields(
+                delegation_mode=next_mode,
+                orchestration_provider=next_provider,
+                orchestration_id=next_orch_id,
+                assigned_agent=next_agent,
+                providers=config.get_orchestration_providers(),
+            )
+        except ValueError as e:
+            return validation_error(str(e), field="delegation_mode")
+
+        for key, val in (
+            (KEY_DELEGATION_MODE, clean_mode),
+            (KEY_ORCHESTRATION_PROVIDER, clean_provider),
+            (KEY_ORCHESTRATION_ID, clean_orch_id),
+            (KEY_ASSIGNED_AGENT, clean_agent),
+        ):
+            if val is None:
+                update.metadata_remove.append(key)
+            else:
+                update.metadata[key] = val
+
     if metadata:
         update.metadata.update(metadata)
     if metadata_remove:

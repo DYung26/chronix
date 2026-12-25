@@ -3,6 +3,17 @@ export type ExecutionTrack = "auto" | "primary" | "secondary";
 export type ResolvedTrack = "primary" | "secondary";
 export type UrgencyTier = "hard" | "soft" | "computed" | "ageing" | "completed";
 export type NavView = "today" | "horizon" | "backlog" | "projects" | "blocks" | "graph";
+export type DelegationMode = "human" | "provider_agent" | "internal_subagent";
+
+export interface OrchestrationProvider {
+  name: string;
+  kind: string;
+  endpoint: string | null;
+  enabled: boolean;
+  requires_orchestration_id: boolean;
+  requires_assigned_agent: boolean;
+  description: string | null;
+}
 
 export type GraphNodeStatus =
   | "pending"
@@ -24,6 +35,10 @@ export interface GraphNode {
   plan: string;
   status: GraphNodeStatus;
   assignee: string | null;
+  delegation_mode: DelegationMode | null;
+  orchestration_provider: string | null;
+  orchestration_id: string | null;
+  assigned_agent: string | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -31,6 +46,11 @@ export interface GraphNode {
   total_count?: number;
   percent_complete?: number;
   child_count?: number;
+  depends_on?: string[];
+  blocks?: string[];
+  blocked_by?: string[];
+  is_ready?: boolean;
+  is_blocked?: boolean;
 }
 
 export interface GraphEdge {
@@ -104,6 +124,10 @@ export interface TaskItem {
   track: ExecutionTrack;
   resolved_track: ResolvedTrack;
   priority: number | null;
+  delegation_mode?: DelegationMode | null;
+  orchestration_provider?: string | null;
+  orchestration_id?: string | null;
+  assigned_agent?: string | null;
   created: string | null;
   is_active: boolean;
   is_paused: boolean;

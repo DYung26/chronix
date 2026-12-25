@@ -5,6 +5,8 @@ from typing import Optional, Literal
 from pydantic import BaseModel, field_validator, model_validator
 import secrets
 
+from chronix.core.delegation import DelegationMode
+
 
 ExecutionMode = Literal["atomic", "flex", "contiguous_preferred"]
 
@@ -82,6 +84,10 @@ class Task(BaseModel):
     sessions: list[WorkSession] = []
     actual_duration: Optional[timedelta] = None
     active_since: Optional[datetime] = None
+    delegation_mode: Optional[DelegationMode] = None
+    orchestration_provider: Optional[str] = None
+    orchestration_id: Optional[str] = None
+    assigned_agent: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod

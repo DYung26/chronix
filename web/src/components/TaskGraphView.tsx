@@ -18,6 +18,7 @@ import {
 import { api } from "../api/client";
 import { AutoResizeTextarea } from "./AutoResizeTextarea";
 import type {
+  DelegationMode,
   GraphEdge,
   GraphNode,
   GraphNodeStatus,
@@ -90,6 +91,10 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
   const [editTitle, setEditTitle] = useState("");
   const [editPlan, setEditPlan] = useState("");
   const [editAssignee, setEditAssignee] = useState("");
+  const [editDelegationMode, setEditDelegationMode] = useState<"" | DelegationMode>("");
+  const [editProvider, setEditProvider] = useState("");
+  const [editOrchId, setEditOrchId] = useState("");
+  const [editAssignedAgent, setEditAssignedAgent] = useState("");
   const [editReason, setEditReason] = useState("");
 
   // Create modal state
@@ -99,6 +104,10 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
   const [newParentId, setNewParentId] = useState<string>("");
   const [newRootTaskId, setNewRootTaskId] = useState("");
   const [newAssignee, setNewAssignee] = useState("");
+  const [newDelegationMode, setNewDelegationMode] = useState<"" | DelegationMode>("");
+  const [newProvider, setNewProvider] = useState("");
+  const [newOrchId, setNewOrchId] = useState("");
+  const [newAssignedAgent, setNewAssignedAgent] = useState("");
   const [newPlan, setNewPlan] = useState("");
   const [creating, setCreating] = useState(false);
 
@@ -147,6 +156,10 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
     setEditTitle(selectedNode.title);
     setEditPlan(selectedNode.plan || "");
     setEditAssignee(selectedNode.assignee || "");
+    setEditDelegationMode(selectedNode.delegation_mode || "");
+    setEditProvider(selectedNode.orchestration_provider || "");
+    setEditOrchId(selectedNode.orchestration_id || "");
+    setEditAssignedAgent(selectedNode.assigned_agent || "");
     setEditReason("");
 
     let active = true;
@@ -240,6 +253,17 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
       if (trimmedAssignee !== (selectedNode.assignee || null)) {
         payload.assignee = trimmedAssignee;
       }
+      const nextMode = editDelegationMode || null;
+      if (nextMode !== (selectedNode.delegation_mode || null)) {
+        payload.delegation_mode = nextMode;
+      }
+      if (nextMode === "provider_agent") {
+        payload.orchestration_provider = editProvider.trim() || null;
+        payload.orchestration_id = editOrchId.trim() || null;
+        payload.assigned_agent = editAssignedAgent.trim() || null;
+      } else if (nextMode === "internal_subagent") {
+        payload.assigned_agent = editAssignedAgent.trim() || null;
+      }
       await api.updateGraphNode(selectedNode.id, payload);
       onToast("success", "Node status updated", `${trimmedTitle || selectedNode.title} → ${status}`);
       await loadGraph();
@@ -259,6 +283,15 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
         title: editTitle.trim() || selectedNode.title,
         plan: editPlan,
         assignee: editAssignee.trim() || null,
+        delegation_mode: editDelegationMode || null,
+        orchestration_provider:
+          editDelegationMode === "provider_agent" ? editProvider.trim() || null : null,
+        orchestration_id:
+          editDelegationMode === "provider_agent" ? editOrchId.trim() || null : null,
+        assigned_agent:
+          editDelegationMode === "provider_agent" || editDelegationMode === "internal_subagent"
+            ? editAssignedAgent.trim() || null
+            : null,
         actor: "human",
         reason: editReason.trim() || "Updated from dashboard",
       });
@@ -277,6 +310,10 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
     setNewParentId(parentNode?.id || "");
     setNewRootTaskId(parentNode?.root_task_id || "");
     setNewAssignee("");
+    setNewDelegationMode("");
+    setNewProvider("");
+    setNewOrchId("");
+    setNewAssignedAgent("");
     setNewPlan("");
     setCreateOpen(true);
   };
@@ -292,6 +329,15 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
         parent_id: newParentId.trim() || null,
         root_task_id: newRootTaskId.trim() || null,
         assignee: newAssignee.trim() || null,
+        delegation_mode: newDelegationMode || null,
+        orchestration_provider:
+          newDelegationMode === "provider_agent" ? newProvider.trim() || null : null,
+        orchestration_id:
+          newDelegationMode === "provider_agent" ? newOrchId.trim() || null : null,
+        assigned_agent:
+          newDelegationMode === "provider_agent" || newDelegationMode === "internal_subagent"
+            ? newAssignedAgent.trim() || null
+            : null,
         plan: newPlan.trim(),
         actor: "human",
         reason: "Created from dashboard",
@@ -514,10 +560,27 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
                               READY
                             </span>
                           )}
+                          {!isReady && (node.blocked_by?.length ?? 0) > 0 && (
+                            <span
+                              className="rounded px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold"
+                              style={{ backgroundColor: "var(--danger-soft)", color: "var(--danger)" }}
+                            >
+                              BLOCKED ({node.blocked_by?.length})
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-2 font-mono-tabular text-[10px]" style={{ color: "var(--ink-muted)" }}>
                           <span>{node.id}</span>
                           {node.project && <span>· {node.project}</span>}
+                          {node.delegation_mode && (
+                            <span className="rounded px-1 py-0.5" style={{ backgroundColor: "var(--bg-surface)", color: "var(--primary)" }}>
+                              {node.delegation_mode === "provider_agent"
+                                ? `${node.orchestration_provider || "provider"}/${node.assigned_agent || "agent"}`
+                                : node.delegation_mode === "internal_subagent"
+                                ? `subagent:${node.assigned_agent || "internal"}`
+                                : "human"}
+                            </span>
+                          )}
                           {node.assignee && (
                             <span className="inline-flex items-center gap-1" style={{ color: "var(--secondary)" }}>
                               <User className="h-2.5 w-2.5" />
@@ -639,13 +702,74 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
 
                   <div>
                     <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
-                      Assignee / Actor
+                      Delegation Mode (required before Done)
+                    </label>
+                    <select
+                      value={editDelegationMode}
+                      onChange={(e) => setEditDelegationMode(e.target.value as "" | DelegationMode)}
+                      className="mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
+                      style={{
+                        backgroundColor: "var(--bg-input)",
+                        borderColor: "var(--border-default)",
+                        color: "var(--ink-primary)",
+                      }}
+                    >
+                      <option value="">Unset (flexible while open)</option>
+                      <option value="human">human</option>
+                      <option value="provider_agent">provider_agent (external orchestration)</option>
+                      <option value="internal_subagent">internal_subagent (same harness)</option>
+                    </select>
+                  </div>
+
+                  {editDelegationMode === "provider_agent" && (
+                    <div className="grid grid-cols-3 gap-2">
+                      <input
+                        type="text"
+                        value={editProvider}
+                        onChange={(e) => setEditProvider(e.target.value)}
+                        placeholder="Provider *"
+                        className="rounded-lg border px-2 py-1.5 text-xs focus:outline-none"
+                        style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                      />
+                      <input
+                        type="text"
+                        value={editOrchId}
+                        onChange={(e) => setEditOrchId(e.target.value)}
+                        placeholder="Orch ID *"
+                        className="font-mono-tabular rounded-lg border px-2 py-1.5 text-xs focus:outline-none"
+                        style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                      />
+                      <input
+                        type="text"
+                        value={editAssignedAgent}
+                        onChange={(e) => setEditAssignedAgent(e.target.value)}
+                        placeholder="Agent *"
+                        className="font-mono-tabular rounded-lg border px-2 py-1.5 text-xs focus:outline-none"
+                        style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                      />
+                    </div>
+                  )}
+
+                  {editDelegationMode === "internal_subagent" && (
+                    <input
+                      type="text"
+                      value={editAssignedAgent}
+                      onChange={(e) => setEditAssignedAgent(e.target.value)}
+                      placeholder="Subagent ID (e.g. internal:research)"
+                      className="font-mono-tabular w-full rounded-lg border px-3 py-1.5 text-xs focus:outline-none"
+                      style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                    />
+                  )}
+
+                  <div>
+                    <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
+                      Legacy Assignee (optional)
                     </label>
                     <input
                       type="text"
                       value={editAssignee}
                       onChange={(e) => setEditAssignee(e.target.value)}
-                      placeholder="e.g. human, agent:antigravity, maestro:codex"
+                      placeholder="e.g. human, agent:antigravity"
                       className="mt-1 w-full rounded-lg border px-3 py-1.5 text-xs focus:outline-none"
                       style={{
                         backgroundColor: "var(--bg-input)",
@@ -851,20 +975,80 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
                 </div>
                 <div>
                   <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
-                    Assignee / Actor
+                    Delegation Mode (optional)
+                  </label>
+                  <select
+                    value={newDelegationMode}
+                    onChange={(e) => setNewDelegationMode(e.target.value as "" | DelegationMode)}
+                    className="mt-1 w-full rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--bg-input)",
+                      borderColor: "var(--border-default)",
+                      color: "var(--ink-primary)",
+                    }}
+                  >
+                    <option value="">Unset (decide later)</option>
+                    <option value="human">human</option>
+                    <option value="provider_agent">provider_agent</option>
+                    <option value="internal_subagent">internal_subagent</option>
+                  </select>
+                </div>
+              </div>
+
+              {newDelegationMode === "provider_agent" && (
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={newProvider}
+                    onChange={(e) => setNewProvider(e.target.value)}
+                    placeholder="Provider *"
+                    className="rounded-lg border px-2 py-1.5 text-xs focus:outline-none"
+                    style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                  />
+                  <input
+                    type="text"
+                    value={newOrchId}
+                    onChange={(e) => setNewOrchId(e.target.value)}
+                    placeholder="Orch ID *"
+                    className="font-mono-tabular rounded-lg border px-2 py-1.5 text-xs focus:outline-none"
+                    style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                  />
+                  <input
+                    type="text"
+                    value={newAssignedAgent}
+                    onChange={(e) => setNewAssignedAgent(e.target.value)}
+                    placeholder="Agent *"
+                    className="font-mono-tabular rounded-lg border px-2 py-1.5 text-xs focus:outline-none"
+                    style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                  />
+                </div>
+              )}
+
+              {newDelegationMode === "internal_subagent" && (
+                <input
+                  type="text"
+                  value={newAssignedAgent}
+                  onChange={(e) => setNewAssignedAgent(e.target.value)}
+                  placeholder="Subagent ID (e.g. internal:research)"
+                  className="font-mono-tabular w-full rounded-lg border px-3 py-1.5 text-xs focus:outline-none"
+                  style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                />
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
+                    Legacy Assignee
                   </label>
                   <input
                     type="text"
                     value={newAssignee}
                     onChange={(e) => setNewAssignee(e.target.value)}
-                    placeholder="agent:antigravity"
+                    placeholder="(optional)"
                     className="mt-1 w-full rounded-lg border px-3 py-1.5 text-xs focus:outline-none"
                     style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
                     Parent Node ID
@@ -878,19 +1062,20 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
                     style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                   />
                 </div>
-                <div>
-                  <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
-                    Root Chronix Task ID
-                  </label>
-                  <input
-                    type="text"
-                    value={newRootTaskId}
-                    onChange={(e) => setNewRootTaskId(e.target.value)}
-                    placeholder="(optional)"
-                    className="mt-1 w-full rounded-lg border px-3 py-1.5 font-mono-tabular text-xs focus:outline-none"
-                    style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
-                  />
-                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium" style={{ color: "var(--ink-muted)" }}>
+                  Root Chronix Task ID
+                </label>
+                <input
+                  type="text"
+                  value={newRootTaskId}
+                  onChange={(e) => setNewRootTaskId(e.target.value)}
+                  placeholder="(optional)"
+                  className="mt-1 w-full rounded-lg border px-3 py-1.5 font-mono-tabular text-xs focus:outline-none"
+                  style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                />
               </div>
 
               <div>

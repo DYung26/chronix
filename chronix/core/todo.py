@@ -7,14 +7,18 @@ from typing import Optional
 from chronix.core.metadata import (
     KEY_ACTIVE_SINCE,
     KEY_ACTUAL_DURATION,
+    KEY_ASSIGNED_AGENT,
     KEY_CREATED,
     KEY_DEADLINE_COMPUTED,
+    KEY_DELEGATION_MODE,
     KEY_DEPENDS,
     KEY_DURATION,
     KEY_ESTIMATE,
     KEY_EXTERNAL_DEADLINE,
     KEY_ID,
     KEY_MODE,
+    KEY_ORCHESTRATION_ID,
+    KEY_ORCHESTRATION_PROVIDER,
     KEY_TRACK,
     KEY_REF,
     KEY_SESSIONS,
@@ -26,6 +30,7 @@ from chronix.core.metadata import (
     parse_metadata,
     parse_sessions,
 )
+from chronix.core.delegation import VALID_DELEGATION_MODES
 from chronix.core.models import AdHocMeeting, Task, WorkSession
 
 
@@ -205,6 +210,19 @@ class TaskParser:
         if active_since_raw:
             active_since = parse_active_since(active_since_raw, self.tz)
 
+        delegation_mode = kv.get(KEY_DELEGATION_MODE) or None
+        if delegation_mode and delegation_mode not in VALID_DELEGATION_MODES:
+            raise TaskParseError(
+                message=f"Invalid delegation_mode: '{delegation_mode}'. "
+                        f"Valid modes: {', '.join(VALID_DELEGATION_MODES)}",
+                raw_text=raw_text,
+                field=KEY_DELEGATION_MODE,
+                value=delegation_mode,
+            )
+        orchestration_provider = kv.get(KEY_ORCHESTRATION_PROVIDER) or None
+        orchestration_id = kv.get(KEY_ORCHESTRATION_ID) or None
+        assigned_agent = kv.get(KEY_ASSIGNED_AGENT) or None
+
         kwargs: dict = {
             "id": kv.get(KEY_ID) or None,
             "estimated_duration": duration,
@@ -217,6 +235,10 @@ class TaskParser:
             "sessions": sessions,
             "actual_duration": actual_duration,
             "active_since": active_since,
+            "delegation_mode": delegation_mode,
+            "orchestration_provider": orchestration_provider,
+            "orchestration_id": orchestration_id,
+            "assigned_agent": assigned_agent,
         }
         if mode:
             kwargs["execution_mode"] = mode
