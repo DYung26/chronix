@@ -88,6 +88,7 @@ class Task(BaseModel):
     orchestration_provider: Optional[str] = None
     orchestration_id: Optional[str] = None
     assigned_agent: Optional[str] = None
+    pr_url: Optional[str] = None
 
     @model_validator(mode="before")
     @classmethod

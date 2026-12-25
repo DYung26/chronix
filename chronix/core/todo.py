@@ -19,6 +19,7 @@ from chronix.core.metadata import (
     KEY_MODE,
     KEY_ORCHESTRATION_ID,
     KEY_ORCHESTRATION_PROVIDER,
+    KEY_PR_URL,
     KEY_TRACK,
     KEY_REF,
     KEY_SESSIONS,
@@ -222,6 +223,7 @@ class TaskParser:
         orchestration_provider = kv.get(KEY_ORCHESTRATION_PROVIDER) or None
         orchestration_id = kv.get(KEY_ORCHESTRATION_ID) or None
         assigned_agent = kv.get(KEY_ASSIGNED_AGENT) or None
+        pr_url = kv.get(KEY_PR_URL) or None
 
         kwargs: dict = {
             "id": kv.get(KEY_ID) or None,
@@ -239,6 +241,7 @@ class TaskParser:
             "orchestration_provider": orchestration_provider,
             "orchestration_id": orchestration_id,
             "assigned_agent": assigned_agent,
+            "pr_url": pr_url,
         }
         if mode:
             kwargs["execution_mode"] = mode

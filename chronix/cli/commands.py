@@ -1654,6 +1654,7 @@ def add_command(args: list[str]) -> int:
     orchestration_provider: Optional[str] = None
     orchestration_id: Optional[str] = None
     assigned_agent: Optional[str] = None
+    pr_url: Optional[str] = None
     remaining: list[str] = []
 
     from chronix.cli.interactive_prompts import prompt_value
@@ -1700,6 +1701,9 @@ def add_command(args: list[str]) -> int:
             i += 2 if has_value else 1
         elif arg == "--assigned-agent":
             assigned_agent = args[i + 1] if has_value else prompt_value("Assigned agent")
+            i += 2 if has_value else 1
+        elif arg == "--pr-url":
+            pr_url = args[i + 1] if has_value else prompt_value("PR URL")
             i += 2 if has_value else 1
         elif arg.startswith("--"):
             print_error(f"Unknown flag: {arg}")
@@ -1762,6 +1766,7 @@ def add_command(args: list[str]) -> int:
         return 1
 
     from chronix.core.delegation import validate_delegation_fields
+    from chronix.core.metadata import normalize_pr_url
     from chronix.core.models import generate_task_id
     from chronix.core.writer import NewTask
 
@@ -1774,6 +1779,7 @@ def add_command(args: list[str]) -> int:
             assigned_agent=assigned_agent,
             providers=providers,
         )
+        clean_pr_url = normalize_pr_url(pr_url)
     except ValueError as e:
         print_error(str(e))
         return 1
@@ -1799,6 +1805,7 @@ def add_command(args: list[str]) -> int:
                 orchestration_provider=clean_provider,
                 orchestration_id=clean_orch_id,
                 assigned_agent=clean_agent,
+                pr_url=clean_pr_url,
                 delegation_providers=providers,
             ),
         )
@@ -3404,6 +3411,7 @@ def _graph_add_command(args: list[str]) -> int:
                 "--orchestration-provider",
                 "--orchestration-id",
                 "--assigned-agent",
+                "--pr-url",
                 "--status",
                 "--actor",
                 "--reason",
@@ -3441,6 +3449,7 @@ def _graph_add_command(args: list[str]) -> int:
             orchestration_provider=provider,
             orchestration_id=flags.get("--orchestration-id"),
             assigned_agent=flags.get("--assigned-agent"),
+            pr_url=flags.get("--pr-url"),
             actor=flags.get("--actor", "user"),
             reason=flags.get("--reason", "created"),
         )
@@ -3477,6 +3486,7 @@ def _graph_update_command(args: list[str]) -> int:
                 "--orchestration-provider",
                 "--orchestration-id",
                 "--assigned-agent",
+                "--pr-url",
                 "--project",
                 "--root-task",
                 "--reason",
@@ -3525,6 +3535,10 @@ def _graph_update_command(args: list[str]) -> int:
     if "--assigned-agent" in flags:
         kwargs["assigned_agent"] = (
             None if flags["--assigned-agent"] in ("-", "none", "") else flags["--assigned-agent"]
+        )
+    if "--pr-url" in flags:
+        kwargs["pr_url"] = (
+            None if flags["--pr-url"] in ("-", "none", "") else flags["--pr-url"]
         )
     if "--project" in flags:
         kwargs["project"] = flags["--project"]
@@ -3586,6 +3600,7 @@ def _graph_done_command(args: list[str]) -> int:
                 "--orchestration-provider",
                 "--orchestration-id",
                 "--assigned-agent",
+                "--pr-url",
                 "--assignee",
                 "--reason",
                 "--actor",
@@ -3623,6 +3638,10 @@ def _graph_done_command(args: list[str]) -> int:
     if "--assigned-agent" in flags:
         kwargs["assigned_agent"] = (
             None if flags["--assigned-agent"] in ("-", "none", "") else flags["--assigned-agent"]
+        )
+    if "--pr-url" in flags:
+        kwargs["pr_url"] = (
+            None if flags["--pr-url"] in ("-", "none", "") else flags["--pr-url"]
         )
 
     store = TaskGraphStore(providers=_configured_graph_providers())

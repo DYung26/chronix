@@ -9,7 +9,9 @@ preserved so future fields round-trip transparently.
 """
 
 from datetime import datetime, timedelta, timezone
+import re
 from typing import TYPE_CHECKING, Optional
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from chronix.core.models import WorkSession
@@ -240,6 +242,46 @@ def serialize_active_since(dt: datetime, tz: timezone = timezone.utc) -> str:
     return _format_display_datetime(dt, tz)
 
 
+_GITHUB_PR_RE = re.compile(r"^/([^/]+)/([^/]+)/pull/(\d+)(?:/.*)?$", re.IGNORECASE)
+
+
+def normalize_pr_url(raw: Optional[str]) -> Optional[str]:
+    """Validate and normalize a PR URL to a canonical lowercase key.
+
+    Returns None for None, blank strings, or the sentinel '-'.
+    Raises ValueError if non-empty and not a valid http(s) URL with host and path.
+    GitHub PR URLs (including /files, /commits, trailing slashes, or http://)
+    are canonicalized to ``https://github.com/<owner>/<repo>/pull/<number>``.
+    """
+    if raw is None:
+        return None
+    cleaned = raw.strip()
+    if not cleaned or cleaned == "-":
+        return None
+
+    parsed = urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    netloc = parsed.netloc.lower()
+    if scheme not in ("http", "https") or not netloc:
+        raise ValueError(
+            f"Invalid PR URL '{raw}'. Expected an http(s) URL such as https://github.com/OWNER/REPO/pull/123."
+        )
+
+    path = parsed.path.rstrip("/")
+    if not path:
+        raise ValueError(
+            f"Invalid PR URL '{raw}'. URL must include a pull request path."
+        )
+
+    if netloc in ("github.com", "www.github.com"):
+        m = _GITHUB_PR_RE.match(path)
+        if m:
+            owner, repo, number = m.group(1).lower(), m.group(2).lower(), m.group(3)
+            return f"https://github.com/{owner}/{repo}/pull/{number}"
+
+    return f"{scheme}://{netloc}{path.lower()}"
+
+
 # ---------------------------------------------------------------------------
 # Well-known key constants
 # ---------------------------------------------------------------------------
@@ -257,6 +299,7 @@ KEY_MODE = "mode"
 KEY_TRACK = "track"
 KEY_REF = "ref"
 KEY_DEPENDS = "deps"
+KEY_PR_URL = "pr_url"
 KEY_CREATED = "created"
 KEY_DELEGATION_MODE = "delegation_mode"
 KEY_ORCHESTRATION_PROVIDER = "orchestration_provider"
@@ -276,6 +319,7 @@ WELL_KNOWN_KEYS = (
     KEY_TRACK,
     KEY_REF,
     KEY_DEPENDS,
+    KEY_PR_URL,
     KEY_DELEGATION_MODE,
     KEY_ORCHESTRATION_PROVIDER,
     KEY_ORCHESTRATION_ID,

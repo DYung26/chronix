@@ -93,6 +93,7 @@ def serialize_rich_task(
         "orchestration_provider": task.orchestration_provider,
         "orchestration_id": task.orchestration_id,
         "assigned_agent": task.assigned_agent,
+        "pr_url": task.pr_url,
         "created": task.created.isoformat() if task.created else None,
         "is_active": task.is_active,
         "is_paused": task.is_paused,
@@ -792,6 +793,7 @@ class WebAppService:
                 orchestration_provider=payload.get("orchestration_provider") or None,
                 orchestration_id=payload.get("orchestration_id") or None,
                 assigned_agent=payload.get("assigned_agent") or None,
+                pr_url=payload.get("pr_url") or None,
             )
 
     def update_task(self, task_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -812,6 +814,7 @@ class WebAppService:
                 orchestration_provider=payload.get("orchestration_provider"),
                 orchestration_id=payload.get("orchestration_id"),
                 assigned_agent=payload.get("assigned_agent"),
+                pr_url=payload.get("pr_url"),
                 metadata=payload.get("metadata"),
                 metadata_remove=payload.get("metadata_remove"),
             )

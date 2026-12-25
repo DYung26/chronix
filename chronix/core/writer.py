@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from chronix.core.delegation import validate_delegation_fields
+from chronix.core.metadata import normalize_pr_url
 from chronix.core.models import Task
 
 _UNSET = object()
@@ -40,6 +41,7 @@ class NewTask:
     orchestration_provider: Optional[str] = None
     orchestration_id: Optional[str] = None
     assigned_agent: Optional[str] = None
+    pr_url: Optional[str] = None
     created: Optional[datetime] = None
     tab: Optional[str] = None
     extra: dict[str, str] = field(default_factory=dict)
@@ -59,6 +61,7 @@ class NewTask:
         object.__setattr__(self, "orchestration_provider", provider)
         object.__setattr__(self, "orchestration_id", orch_id)
         object.__setattr__(self, "assigned_agent", agent)
+        object.__setattr__(self, "pr_url", normalize_pr_url(self.pr_url))
 
 
 @dataclass

@@ -42,6 +42,7 @@ def graph_add_node(
     orchestration_provider: Optional[str] = None,
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
+    pr_url: Optional[str] = None,
     actor: str = "agent",
     reason: str = "created",
 ) -> dict[str, Any]:
@@ -70,6 +71,7 @@ def graph_add_node(
             orchestration_provider=orchestration_provider,
             orchestration_id=orchestration_id,
             assigned_agent=assigned_agent,
+            pr_url=pr_url,
             actor=actor,
             reason=reason,
         )
@@ -96,6 +98,7 @@ def graph_update_node(
     orchestration_provider: Optional[str] = None,
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
+    pr_url: Optional[str] = None,
     project: Optional[str] = None,
     root_task_id: Optional[str] = None,
     reason: str = "",
@@ -130,6 +133,8 @@ def graph_update_node(
         kwargs["orchestration_id"] = None if orchestration_id == "" else orchestration_id
     if assigned_agent is not None:
         kwargs["assigned_agent"] = None if assigned_agent == "" else assigned_agent
+    if pr_url is not None:
+        kwargs["pr_url"] = None if pr_url in ("", "-") else pr_url
     if project is not None:
         kwargs["project"] = project
     if root_task_id is not None:

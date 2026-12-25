@@ -130,6 +130,7 @@ export const api = {
     orchestration_provider?: string;
     orchestration_id?: string;
     assigned_agent?: string;
+    pr_url?: string;
   }) =>
     request<{ ok: boolean; task_id: string; title: string; project_name: string }>("/api/v1/tasks", {
       method: "POST",
@@ -152,6 +153,7 @@ export const api = {
       orchestration_provider?: string;
       orchestration_id?: string;
       assigned_agent?: string;
+      pr_url?: string;
     }
   ) =>
     request<{ ok: boolean; task_id: string }>(`/api/v1/tasks/${encodeURIComponent(taskId)}`, {

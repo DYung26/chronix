@@ -43,6 +43,7 @@ def serialize_task(task: Task, project_label: Optional[str] = None) -> dict[str,
         "orchestration_provider": task.orchestration_provider,
         "orchestration_id": task.orchestration_id,
         "assigned_agent": task.assigned_agent,
+        "pr_url": task.pr_url,
         "is_active": task.is_active,
         "is_paused": task.is_paused,
     }

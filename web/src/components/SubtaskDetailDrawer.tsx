@@ -90,6 +90,7 @@ export function SubtaskDetailDrawer({
   const [editOrchId, setEditOrchId] = useState("");
   const [editAssignedAgent, setEditAssignedAgent] = useState("");
   const [editAssignee, setEditAssignee] = useState("");
+  const [editPrUrl, setEditPrUrl] = useState("");
   const [editReason, setEditReason] = useState("");
 
   useEffect(() => {
@@ -103,6 +104,7 @@ export function SubtaskDetailDrawer({
     setEditOrchId(node.orchestration_id || "");
     setEditAssignedAgent(node.assigned_agent || "");
     setEditAssignee(node.assignee || "");
+    setEditPrUrl(node.pr_url || "");
     setEditReason("");
 
     let active = true;
@@ -178,6 +180,7 @@ export function SubtaskDetailDrawer({
             ? editAssignedAgent.trim() || null
             : null,
         assignee: editAssignee.trim() || null,
+        pr_url: editPrUrl.trim() || null,
         actor: "human",
         reason: editReason.trim() || "Updated from Subtask Detail Drawer",
       });
@@ -362,6 +365,20 @@ export function SubtaskDetailDrawer({
                   style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                 />
               )}
+
+              <div>
+                <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
+                  Pull Request URL (unique per feature)
+                </label>
+                <input
+                  type="url"
+                  value={editPrUrl}
+                  onChange={(e) => setEditPrUrl(e.target.value)}
+                  placeholder="https://github.com/OWNER/REPO/pull/123"
+                  className="mt-1 w-full rounded-lg border px-3 py-1.5 font-mono-tabular text-xs focus:outline-none"
+                  style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                />
+              </div>
 
               <div>
                 <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>

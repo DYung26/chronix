@@ -37,8 +37,10 @@ from chronix.core.metadata import (
     KEY_DEPENDS,
     KEY_ORCHESTRATION_ID,
     KEY_ORCHESTRATION_PROVIDER,
+    KEY_PR_URL,
     KEY_REF,
     KEY_SESSIONS,
+    normalize_pr_url,
     serialize_active_since,
     serialize_deadline,
     serialize_duration,
@@ -90,6 +92,7 @@ def add_task(
     orchestration_provider: Optional[str] = None,
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
+    pr_url: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new task in a project's source.
 
@@ -132,6 +135,11 @@ def add_task(
         )
     except ValueError as e:
         return validation_error(str(e), field="delegation_mode")
+
+    try:
+        clean_pr_url = normalize_pr_url(pr_url)
+    except ValueError as e:
+        return validation_error(str(e), field="pr_url")
 
     tz = _configured_tz(config)
     try:
@@ -176,6 +184,7 @@ def add_task(
                 orchestration_provider=clean_provider,
                 orchestration_id=clean_orch_id,
                 assigned_agent=clean_agent,
+                pr_url=clean_pr_url,
                 delegation_providers=providers,
             ),
         )
@@ -193,6 +202,7 @@ def add_task(
         "orchestration_provider": clean_provider,
         "orchestration_id": clean_orch_id,
         "assigned_agent": clean_agent,
+        "pr_url": clean_pr_url,
     }
 
 
@@ -241,6 +251,7 @@ def update_task(
     orchestration_provider: Optional[str] = None,
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
+    pr_url: Optional[str] = None,
     metadata: Optional[dict[str, str]] = None,
     metadata_remove: Optional[list[str]] = None,
 ) -> dict[str, Any]:
@@ -301,6 +312,15 @@ def update_task(
         update.metadata[KEY_REF] = new_ref
     if depends is not None:
         update.metadata[KEY_DEPENDS] = "" if depends == "-" else depends
+    if pr_url is not None:
+        try:
+            clean_pr_url = normalize_pr_url(pr_url)
+        except ValueError as e:
+            return validation_error(str(e), field="pr_url")
+        if clean_pr_url is None:
+            update.metadata_remove.append(KEY_PR_URL)
+        else:
+            update.metadata[KEY_PR_URL] = clean_pr_url
 
     delegation_touched = any(
         v is not None
