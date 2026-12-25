@@ -143,7 +143,7 @@ def add_task(
         return validation_error(str(e), field="pr_url")
 
     if clean_pr_url:
-        context_error = _ensure_write_context(source_token)
+        context_error = _ensure_write_context()
         if context_error is not None:
             return context_error
         conflict = _find_duplicate_pr_url_task(clean_pr_url)
@@ -248,6 +248,43 @@ def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: 
     return {"ok": True, "task_id": task_id, "source_id": source.source_id, "project_name": source.project_name}
 
 
+def _validate_and_normalize_pr_url_metadata(
+    update: TaskUpdate,
+    *,
+    exclude_task_id: Optional[str] = None,
+) -> Optional[dict[str, Any]]:
+    """Normalize any pr_url entry in ``update.metadata`` and reject duplicates across all sources."""
+    pr_keys = [k for k in list(update.metadata.keys()) if k.strip().lower() == KEY_PR_URL]
+    if not pr_keys:
+        return None
+    raw_value = update.metadata[pr_keys[-1]]
+    for k in pr_keys:
+        del update.metadata[k]
+
+    try:
+        clean_pr_url = normalize_pr_url(raw_value)
+    except ValueError as e:
+        return validation_error(str(e), field="pr_url")
+
+    if clean_pr_url is None:
+        if KEY_PR_URL not in update.metadata_remove:
+            update.metadata_remove.append(KEY_PR_URL)
+        return None
+
+    context_error = _ensure_write_context()
+    if context_error is not None:
+        return context_error
+    conflict = _find_duplicate_pr_url_task(clean_pr_url, exclude_task_id=exclude_task_id)
+    if conflict is not None:
+        return validation_error(
+            f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+            f"(id={conflict.id}); each feature must have its own PR.",
+            field="pr_url",
+        )
+    update.metadata[KEY_PR_URL] = clean_pr_url
+    return None
+
+
 def update_task(
     task_id: str,
     source_token: Optional[str] = None,
@@ -326,24 +363,7 @@ def update_task(
     if depends is not None:
         update.metadata[KEY_DEPENDS] = "" if depends == "-" else depends
     if pr_url is not None:
-        try:
-            clean_pr_url = normalize_pr_url(pr_url)
-        except ValueError as e:
-            return validation_error(str(e), field="pr_url")
-        if clean_pr_url is None:
-            update.metadata_remove.append(KEY_PR_URL)
-        else:
-            context_error = _ensure_write_context(source_token)
-            if context_error is not None:
-                return context_error
-            conflict = _find_duplicate_pr_url_task(clean_pr_url, exclude_task_id=task_id)
-            if conflict is not None:
-                return validation_error(
-                    f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
-                    f"(id={conflict.id}); each feature must have its own PR.",
-                    field="pr_url",
-                )
-            update.metadata[KEY_PR_URL] = clean_pr_url
+        update.metadata[KEY_PR_URL] = pr_url
 
     delegation_touched = any(
         v is not None
@@ -397,6 +417,10 @@ def update_task(
         update.metadata.update(metadata)
     if metadata_remove:
         update.metadata_remove.extend(metadata_remove)
+
+    pr_err = _validate_and_normalize_pr_url_metadata(update, exclude_task_id=task_id)
+    if pr_err is not None:
+        return pr_err
 
     if not any([
         update.title, update.duration, update.has_description_change(),
@@ -495,7 +519,10 @@ def set_metadata(
             [{"field": "metadata or remove_keys", "description": "Provide at least one metadata key=value pair to set, or a key to remove."}],
         )
     config = _load_config()
-    update = TaskUpdate(metadata=metadata or {}, metadata_remove=remove_keys or [])
+    update = TaskUpdate(metadata=dict(metadata or {}), metadata_remove=list(remove_keys or []))
+    pr_err = _validate_and_normalize_pr_url_metadata(update, exclude_task_id=task_id)
+    if pr_err is not None:
+        return pr_err
     return _apply_update("set_metadata", task_id, update, source_token, config)
 
 

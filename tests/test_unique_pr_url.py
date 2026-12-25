@@ -264,7 +264,7 @@ def test_mcp_top_level_task_pr_url_duplicate_rejection():
     with (
         patch.object(tools_write, "_load_config", return_value=MagicMock()),
         patch.object(tools_write, "_configured_tz", return_value=timezone.utc),
-        patch.object(tools_write, "_ensure_write_context", return_value=None),
+        patch.object(tools_write, "_ensure_write_context", return_value=None) as mock_ctx,
         patch.object(tools_write, "_find_duplicate_pr_url_task", return_value=existing),
     ):
         res_upd = tools_write.update_task(
@@ -274,3 +274,32 @@ def test_mcp_top_level_task_pr_url_duplicate_rejection():
     assert res_upd["ok"] is False
     assert res_upd["error"] == "validation_error"
     assert "TaskExist1" in res_upd["message"]
+    mock_ctx.assert_called_once_with()
+
+    # Arbitrary metadata={"pr_url": ...} and set_metadata must also validate & reject duplicates
+    with (
+        patch.object(tools_write, "_load_config", return_value=MagicMock()),
+        patch.object(tools_write, "_configured_tz", return_value=timezone.utc),
+        patch.object(tools_write, "_ensure_write_context", return_value=None),
+        patch.object(tools_write, "_find_duplicate_pr_url_task", return_value=existing),
+    ):
+        res_meta_upd = tools_write.update_task(
+            task_id="TaskOther2",
+            metadata={"pr_url": "https://github.com/DYung26/chronix/pull/69/files"},
+        )
+        res_set_meta = tools_write.set_metadata(
+            task_id="TaskOther2",
+            metadata={"PR_URL": "https://github.com/DYung26/chronix/pull/69"},
+        )
+    assert res_meta_upd["ok"] is False and "TaskExist1" in res_meta_upd["message"]
+    assert res_set_meta["ok"] is False and "TaskExist1" in res_set_meta["message"]
+
+
+def test_conflict_comparison_includes_pr_url():
+    from chronix.core.aggregation import _CONFLICT_COMPARISON_FIELDS, _tasks_conflict
+    from chronix.core.models import Task
+
+    assert "pr_url" in _CONFLICT_COMPARISON_FIELDS
+    t1 = Task(id="T1", title="Feature", source="google_docs", estimated_duration=timedelta(hours=1), pr_url="https://github.com/dyung26/chronix/pull/1")
+    t2 = Task(id="T1", title="Feature", source="local_files", estimated_duration=timedelta(hours=1), pr_url="https://github.com/dyung26/chronix/pull/2")
+    assert _tasks_conflict(t1, t2) is True

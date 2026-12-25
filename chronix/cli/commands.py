@@ -1785,6 +1785,13 @@ def add_command(args: list[str]) -> int:
         return 1
 
     if clean_pr_url:
+        loaded_projects = {p.project_context.project_name for p in _context.projects}
+        configured_projects = {s.project_name for s in all_sources}
+        if not configured_projects.issubset(loaded_projects):
+            sync_rc = sync_command([])
+            if sync_rc != 0:
+                print_error("Failed to sync configured task sources before validating PR URL uniqueness.")
+                return 1
         conflict = _find_duplicate_pr_url_task(clean_pr_url)
         if conflict is not None:
             print_error(
