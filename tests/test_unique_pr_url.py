@@ -59,11 +59,13 @@ def test_normalize_pr_url_canonical_forms_and_validation():
     assert normalize_pr_url("https://github.com/DYung26/chronix/pull/68") == expected
     assert normalize_pr_url("https://github.com/DYung26/Chronix/pull/68/") == expected
     assert normalize_pr_url("http://www.github.com/DYung26/chronix/pull/68/files#diff-1") == expected
+    assert normalize_pr_url("https://github.com:443/DYung26/chronix/pull/68/files") == expected
+    assert normalize_pr_url("http://github.com:80/DYung26/chronix/pull/68") == expected
     assert normalize_pr_url("https://github.com/dyung26/chronix/pull/68/commits?w=1") == expected
 
-    # Non-GitHub PR/MR URLs
+    # Non-GitHub PR/MR URLs (including default port normalization)
     assert (
-        normalize_pr_url("https://GitLab.com/Org/Repo/-/merge_requests/42/")
+        normalize_pr_url("https://GitLab.com:443/Org/Repo/-/merge_requests/42/")
         == "https://gitlab.com/org/repo/-/merge_requests/42"
     )
 
@@ -237,3 +239,38 @@ def test_top_level_task_pr_url_serialization_and_parsing():
     )
     assert parsed is not None
     assert parsed.pr_url == "https://github.com/dyung26/chronix/pull/69"
+
+
+def test_mcp_top_level_task_pr_url_duplicate_rejection():
+    from unittest.mock import MagicMock, patch
+    from chronix.mcp import tools_write
+
+    existing = MagicMock(id="TaskExist1", title="Existing Feature", pr_url="https://github.com/dyung26/chronix/pull/69")
+
+    with (
+        patch.object(tools_write, "_load_config", return_value=MagicMock(get_orchestration_providers=lambda: [])),
+        patch.object(tools_write, "_ensure_write_context", return_value=None),
+        patch.object(tools_write, "_find_duplicate_pr_url_task", return_value=existing),
+    ):
+        res_add = tools_write.add_task(
+            duration="1h",
+            title="Duplicate Feature",
+            pr_url="https://github.com:443/DYung26/chronix/pull/69/files",
+        )
+    assert res_add["ok"] is False
+    assert res_add["error"] == "validation_error"
+    assert "TaskExist1" in res_add["message"]
+
+    with (
+        patch.object(tools_write, "_load_config", return_value=MagicMock()),
+        patch.object(tools_write, "_configured_tz", return_value=timezone.utc),
+        patch.object(tools_write, "_ensure_write_context", return_value=None),
+        patch.object(tools_write, "_find_duplicate_pr_url_task", return_value=existing),
+    ):
+        res_upd = tools_write.update_task(
+            task_id="TaskOther2",
+            pr_url="https://github.com/dyung26/chronix/pull/69/",
+        )
+    assert res_upd["ok"] is False
+    assert res_upd["error"] == "validation_error"
+    assert "TaskExist1" in res_upd["message"]

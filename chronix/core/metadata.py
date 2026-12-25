@@ -261,11 +261,26 @@ def normalize_pr_url(raw: Optional[str]) -> Optional[str]:
 
     parsed = urlsplit(cleaned)
     scheme = parsed.scheme.lower()
-    netloc = parsed.netloc.lower()
-    if scheme not in ("http", "https") or not netloc:
+    if scheme not in ("http", "https"):
         raise ValueError(
             f"Invalid PR URL '{raw}'. Expected an http(s) URL such as https://github.com/OWNER/REPO/pull/123."
         )
+
+    hostname = (parsed.hostname or "").lower()
+    if not hostname:
+        raise ValueError(
+            f"Invalid PR URL '{raw}'. Expected an http(s) URL such as https://github.com/OWNER/REPO/pull/123."
+        )
+
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"Invalid PR URL '{raw}': invalid port.") from exc
+
+    default_port = 443 if scheme == "https" else 80
+    effective_port = None if port in (None, default_port) else port
+    host_display = f"[{hostname}]" if ":" in hostname else hostname
+    canonical_netloc = f"{host_display}:{effective_port}" if effective_port is not None else host_display
 
     path = parsed.path.rstrip("/")
     if not path:
@@ -273,13 +288,13 @@ def normalize_pr_url(raw: Optional[str]) -> Optional[str]:
             f"Invalid PR URL '{raw}'. URL must include a pull request path."
         )
 
-    if netloc in ("github.com", "www.github.com"):
+    if hostname in ("github.com", "www.github.com") and effective_port is None:
         m = _GITHUB_PR_RE.match(path)
         if m:
             owner, repo, number = m.group(1).lower(), m.group(2).lower(), m.group(3)
             return f"https://github.com/{owner}/{repo}/pull/{number}"
 
-    return f"{scheme}://{netloc}{path.lower()}"
+    return f"{scheme}://{canonical_netloc}{path.lower()}"
 
 
 # ---------------------------------------------------------------------------

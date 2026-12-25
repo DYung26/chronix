@@ -18,6 +18,7 @@ from typing import Any, Optional
 from chronix.cli.commands import (
     _configured_tz,
     _context,
+    _find_duplicate_pr_url_task,
     _find_duplicate_ref_task,
     _find_task_in_context,
     _get_calendar_task_start,
@@ -140,6 +141,18 @@ def add_task(
         clean_pr_url = normalize_pr_url(pr_url)
     except ValueError as e:
         return validation_error(str(e), field="pr_url")
+
+    if clean_pr_url:
+        context_error = _ensure_write_context(source_token)
+        if context_error is not None:
+            return context_error
+        conflict = _find_duplicate_pr_url_task(clean_pr_url)
+        if conflict is not None:
+            return validation_error(
+                f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+                f"(id={conflict.id}); each feature must have its own PR.",
+                field="pr_url",
+            )
 
     tz = _configured_tz(config)
     try:
@@ -320,6 +333,16 @@ def update_task(
         if clean_pr_url is None:
             update.metadata_remove.append(KEY_PR_URL)
         else:
+            context_error = _ensure_write_context(source_token)
+            if context_error is not None:
+                return context_error
+            conflict = _find_duplicate_pr_url_task(clean_pr_url, exclude_task_id=task_id)
+            if conflict is not None:
+                return validation_error(
+                    f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+                    f"(id={conflict.id}); each feature must have its own PR.",
+                    field="pr_url",
+                )
             update.metadata[KEY_PR_URL] = clean_pr_url
 
     delegation_touched = any(

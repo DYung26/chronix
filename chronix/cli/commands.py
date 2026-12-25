@@ -1784,6 +1784,15 @@ def add_command(args: list[str]) -> int:
         print_error(str(e))
         return 1
 
+    if clean_pr_url:
+        conflict = _find_duplicate_pr_url_task(clean_pr_url)
+        if conflict is not None:
+            print_error(
+                f"PR URL '{clean_pr_url}' is already linked to task '{conflict.title}' "
+                f"(id={conflict.id}); each feature must have its own PR."
+            )
+            return 1
+
     try:
         writer = _get_task_writer(tz, source_type=source.type, source=source)
         task_id = generate_task_id()
@@ -2259,6 +2268,37 @@ def _find_duplicate_ref_task(ref_value: str, task_id: str) -> Optional[Task]:
     for agg_task in aggregator.aggregate(_context.projects):
         t = agg_task.task
         if t.ref == ref_value and t.id != task_id:
+            return t
+    return None
+
+
+def _find_duplicate_pr_url_task(
+    pr_url_value: str, exclude_task_id: Optional[str] = None
+) -> Optional[Task]:
+    """Return another task already using the same normalized pr_url, if any."""
+    if not _context.projects or not pr_url_value:
+        return None
+    from chronix.core.metadata import normalize_pr_url
+
+    try:
+        target = normalize_pr_url(pr_url_value)
+    except ValueError:
+        target = pr_url_value.strip().lower()
+    if not target:
+        return None
+
+    aggregator = TaskAggregator()
+    for agg_task in aggregator.aggregate(_context.projects):
+        t = agg_task.task
+        if exclude_task_id is not None and t.id == exclude_task_id:
+            continue
+        if not t.pr_url:
+            continue
+        try:
+            existing = normalize_pr_url(t.pr_url)
+        except ValueError:
+            existing = t.pr_url.strip().lower()
+        if existing == target:
             return t
     return None
 
