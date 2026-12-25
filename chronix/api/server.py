@@ -549,7 +549,11 @@ def make_handler(
                         task_id, action = parts
                         source_token = body.get("source_token")
                         if action == "done":
-                            res = service.mark_done(task_id, source_token=source_token)
+                            res = service.mark_done(
+                                task_id,
+                                source_token=source_token,
+                                graph_store=store_holder["store"],
+                            )
                         elif action == "undone":
                             res = service.mark_undone(task_id, source_token=source_token)
                         elif action == "pause":

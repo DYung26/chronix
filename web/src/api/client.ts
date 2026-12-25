@@ -333,12 +333,14 @@ export const api = {
     depends_on?: string[];
     root_task_id?: string | null;
     plan?: string;
+    raw_prompt?: string;
     status?: GraphNodeStatus;
     assignee?: string | null;
     delegation_mode?: DelegationMode | null;
     orchestration_provider?: string | null;
     orchestration_id?: string | null;
     assigned_agent?: string | null;
+    pr_url?: string | null;
     actor?: string;
     reason?: string;
   }) =>
@@ -352,6 +354,7 @@ export const api = {
     payload: {
       title?: string;
       plan?: string;
+      raw_prompt?: string;
       status?: GraphNodeStatus;
       parent_id?: string | null;
       assignee?: string | null;
@@ -359,6 +362,7 @@ export const api = {
       orchestration_provider?: string | null;
       orchestration_id?: string | null;
       assigned_agent?: string | null;
+      pr_url?: string | null;
       project?: string;
       root_task_id?: string | null;
       reason?: string;

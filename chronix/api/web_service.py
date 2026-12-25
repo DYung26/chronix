@@ -833,9 +833,18 @@ class WebAppService:
         with self._lock:
             return tools_write.delete_task(task_id=task_id, source_token=source_token)
 
-    def mark_done(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
+    def mark_done(
+        self,
+        task_id: str,
+        source_token: Optional[str] = None,
+        graph_store: Optional[Any] = None,
+    ) -> dict[str, Any]:
         with self._lock:
-            return tools_write.mark_done(task_id=task_id, source_token=source_token)
+            return tools_write._mark_done_impl(
+                task_id=task_id,
+                source_token=source_token,
+                graph_store=graph_store,
+            )
 
     def mark_undone(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
         with self._lock:

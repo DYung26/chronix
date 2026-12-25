@@ -855,6 +855,51 @@ class TaskGraphStore:
             row = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
             return self._row_to_node(row) if row is not None else None
 
+    def get_subtasks(self, root_task_id: str) -> list[dict[str, Any]]:
+        """Return all graph subtasks linked to ``root_task_id``."""
+        clean_id = (root_task_id or "").strip()
+        if not clean_id:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM nodes WHERE root_task_id = ? ORDER BY created_at ASC, id ASC",
+                (clean_id,),
+            ).fetchall()
+            return [self._row_to_node(row) for row in rows]
+
+    def get_incomplete_subtasks(self, root_task_id: str) -> list[dict[str, Any]]:
+        """Return graph subtasks linked to ``root_task_id`` whose status is not 'done'."""
+        clean_id = (root_task_id or "").strip()
+        if not clean_id:
+            return []
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM nodes
+                WHERE root_task_id = ? AND status != 'done'
+                ORDER BY created_at ASC, id ASC
+                """,
+                (clean_id,),
+            ).fetchall()
+            return [self._row_to_node(row) for row in rows]
+
+    def format_incomplete_subtasks_error(self, root_task_id: str) -> Optional[str]:
+        """Return a clear error message if ``root_task_id`` has incomplete subtasks, else None."""
+        all_subtasks = self.get_subtasks(root_task_id)
+        if not all_subtasks:
+            return None
+        incomplete = [n for n in all_subtasks if n["status"] != "done"]
+        if not incomplete:
+            return None
+        preview_items = [f"{n['id']} [{n['status']}]" for n in incomplete[:3]]
+        if len(incomplete) > 3:
+            preview_items.append(f"+{len(incomplete) - 3} more")
+        preview = ", ".join(preview_items)
+        return (
+            f"Cannot mark task '{root_task_id}' done: "
+            f"{len(incomplete)} of {len(all_subtasks)} subtasks are not done yet ({preview})."
+        )
+
     def get_graph(
         self,
         *,

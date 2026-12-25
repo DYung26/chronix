@@ -456,12 +456,19 @@ def set_metadata(
     return _apply_update("set_metadata", task_id, update, source_token, config)
 
 
-def mark_done(task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
-    """Mark a task complete, closing any active session and recording actual work duration.
+def _mark_done_impl(
+    task_id: str,
+    source_token: Optional[str] = None,
+    *,
+    graph_store: Optional[Any] = None,
+) -> dict[str, Any]:
+    from chronix.core.graph import TaskGraphStore
 
-    If no work sessions exist and a scheduled calendar event is found, a
-    session from the calendar start to now is recorded automatically.
-    """
+    store = graph_store if graph_store is not None else TaskGraphStore()
+    subtask_err = store.format_incomplete_subtasks_error(task_id)
+    if subtask_err:
+        return validation_error(subtask_err, field="task_id")
+
     context_error = _ensure_write_context(source_token)
     if context_error is not None:
         return context_error
@@ -498,6 +505,16 @@ def mark_done(task_id: str, source_token: Optional[str] = None) -> dict[str, Any
     if result.get("ok") and warning:
         result["warning"] = warning
     return result
+
+
+def mark_done(task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
+    """Mark a task complete, closing any active session and recording actual work duration.
+
+    If no work sessions exist and a scheduled calendar event is found, a
+    session from the calendar start to now is recorded automatically.
+    Refuses to complete the task if it has incomplete subtasks in TaskGraphStore.
+    """
+    return _mark_done_impl(task_id, source_token=source_token)
 
 
 def pause_task(task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:

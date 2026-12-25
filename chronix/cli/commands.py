@@ -2927,6 +2927,13 @@ def done_command(args: list[str]) -> int:
         print_error(f"Failed to load configuration: {e}")
         return 1
 
+    from chronix.core.graph import TaskGraphStore
+
+    subtask_err = TaskGraphStore().format_incomplete_subtasks_error(task_id)
+    if subtask_err:
+        print_error(subtask_err)
+        return 1
+
     now = datetime.now(timezone.utc)
 
     update = TaskUpdate(completed=True)

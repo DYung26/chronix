@@ -33,12 +33,14 @@ export interface GraphNode {
   discovered_from: string | null;
   title: string;
   plan: string;
+  raw_prompt?: string;
   status: GraphNodeStatus;
   assignee: string | null;
   delegation_mode: DelegationMode | null;
   orchestration_provider: string | null;
   orchestration_id: string | null;
   assigned_agent: string | null;
+  pr_url?: string | null;
   version: number;
   created_at: string;
   updated_at: string;
@@ -85,7 +87,7 @@ export interface GraphRevision {
   changed_at: string;
   actor: string;
   reason: string;
-  changes: Record<string, { old: unknown; new: unknown }>;
+  changes: Record<string, { from?: unknown; to?: unknown; old?: unknown; new?: unknown }>;
   snapshot: Record<string, unknown>;
 }
 
