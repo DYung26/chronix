@@ -208,6 +208,11 @@ class TaskGraphStore:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_revisions_node ON revisions(node_id, version);
+
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    name TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
                 """
             )
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(nodes)").fetchall()}
@@ -221,14 +226,30 @@ class TaskGraphStore:
             ):
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE nodes ADD COLUMN {col_name} TEXT")
-            self._migrate_legacy_assignees(conn)
+            self._run_legacy_assignee_migration_once(conn)
 
-    @staticmethod
-    def _migrate_legacy_assignees(conn: sqlite3.Connection) -> int:
-        """Idempotently backfill delegation fields for rows with legacy assignee values."""
+    LEGACY_ASSIGNEE_MIGRATION_NAME = "migrate_legacy_assignees_v1"
+
+    def _run_legacy_assignee_migration_once(self, conn: sqlite3.Connection) -> int:
+        """Run the legacy assignee backfill at most once per database."""
+        already_applied = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE name = ?",
+            (self.LEGACY_ASSIGNEE_MIGRATION_NAME,),
+        ).fetchone()
+        if already_applied is not None:
+            return 0
+        migrated = self._migrate_legacy_assignees(conn)
+        conn.execute(
+            "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)",
+            (self.LEGACY_ASSIGNEE_MIGRATION_NAME, _utc_now_iso()),
+        )
+        return migrated
+
+    def _migrate_legacy_assignees(self, conn: sqlite3.Connection) -> int:
+        """Backfill delegation fields for pre-upgrade rows with legacy assignee values."""
         rows = conn.execute(
             """
-            SELECT id, assignee, orchestration_provider, orchestration_id, assigned_agent
+            SELECT *
             FROM nodes
             WHERE delegation_mode IS NULL
               AND assignee IS NOT NULL
@@ -237,32 +258,69 @@ class TaskGraphStore:
         ).fetchall()
         migrated = 0
         for row in rows:
-            classified = classify_legacy_assignee(row["assignee"])
+            current = self._row_to_node(row)
+            classified = classify_legacy_assignee(current["assignee"])
             if classified is None:
                 continue
             mode, provider, orch_id, agent = classified
             if mode == "provider_agent":
-                provider = row["orchestration_provider"] or provider
-                orch_id = row["orchestration_id"] or orch_id
-                agent = row["assigned_agent"] or agent
+                provider = current["orchestration_provider"] or provider
+                orch_id = current["orchestration_id"] or orch_id
+                agent = current["assigned_agent"] or agent
             elif mode == "internal_subagent":
                 provider = None
                 orch_id = None
-                agent = row["assigned_agent"] or agent
+                agent = current["assigned_agent"] or agent
             else:
                 provider = None
                 orch_id = None
                 agent = None
+
+            proposed = {
+                "delegation_mode": mode,
+                "orchestration_provider": provider,
+                "orchestration_id": orch_id,
+                "assigned_agent": agent,
+            }
+            changes = {
+                field: {"from": current[field], "to": new_val}
+                for field, new_val in proposed.items()
+                if current[field] != new_val
+            }
+            if not changes:
+                continue
+
+            now = _utc_now_iso()
+            next_version = current["version"] + 1
             conn.execute(
                 """
                 UPDATE nodes
                 SET delegation_mode = ?,
                     orchestration_provider = ?,
                     orchestration_id = ?,
-                    assigned_agent = ?
+                    assigned_agent = ?,
+                    version = ?,
+                    updated_at = ?
                 WHERE id = ?
                 """,
-                (mode, provider, orch_id, agent, row["id"]),
+                (mode, provider, orch_id, agent, next_version, now, current["id"]),
+            )
+            updated_node = self._fetch_node_or_raise(conn, current["id"])
+            conn.execute(
+                """
+                INSERT INTO revisions (
+                    node_id, version, changed_at, actor, reason, changes_json, snapshot_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    current["id"],
+                    next_version,
+                    now,
+                    "system:migration",
+                    "migrated legacy assignee to delegation_mode",
+                    json.dumps(changes, sort_keys=True),
+                    json.dumps(updated_node, sort_keys=True),
+                ),
             )
             migrated += 1
         return migrated

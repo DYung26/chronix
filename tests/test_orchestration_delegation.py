@@ -369,6 +369,19 @@ def test_sqlite_migration_adds_delegation_columns_and_migrates_legacy_assignees(
     assert n_free["delegation_mode"] == "human"
     assert n_free["assigned_agent"] is None
 
+    # Migrated rows increment version and record a consistent revision entry
+    assert n_mc["version"] == 2
+    mc_history = store.get_history("n_maestro_colon")
+    assert len(mc_history) == 1
+    assert mc_history[0]["version"] == 2
+    assert mc_history[0]["actor"] == "system:migration"
+    assert mc_history[0]["changes"]["delegation_mode"] == {"from": None, "to": "provider_agent"}
+    assert mc_history[0]["changes"]["orchestration_provider"] == {"from": None, "to": "maestro"}
+    assert mc_history[0]["changes"]["orchestration_id"] == {"from": None, "to": "migrated-legacy"}
+    assert mc_history[0]["changes"]["assigned_agent"] == {"from": None, "to": "planner-agent"}
+    assert mc_history[0]["snapshot"]["delegation_mode"] == "provider_agent"
+    assert mc_history[0]["snapshot"]["version"] == 2
+
     # Migrated rows can now transition to done cleanly under strict enforcement
     done_ms = store.update_node("n_maestro_space", status="done", reason="completed")
     assert done_ms["status"] == "done"
@@ -376,11 +389,21 @@ def test_sqlite_migration_adds_delegation_columns_and_migrates_legacy_assignees(
     # Re-initializing the store is idempotent (0 rows left to migrate, existing rows untouched)
     store2 = TaskGraphStore(db_path)
     assert store2.get_node("n_maestro_colon")["assigned_agent"] == "planner-agent"
+    assert store2.get_node("n_maestro_colon")["version"] == 2
     with store2._connect() as c:
         remaining = c.execute(
             "SELECT COUNT(*) FROM nodes WHERE delegation_mode IS NULL AND assignee IS NOT NULL AND TRIM(assignee) != ''"
         ).fetchone()[0]
     assert remaining == 0
+
+    # Post-upgrade nodes created with assignee only MUST NOT be auto-migrated on reopen
+    post_upgrade = store2.create_node("Post-upgrade legacy assignee", project="chronix", assignee="alice")
+    store3 = TaskGraphStore(db_path)
+    reopened = store3.get_node(post_upgrade["id"])
+    assert reopened is not None
+    assert reopened["delegation_mode"] is None
+    with pytest.raises(InvalidValueError, match="Cannot mark subtask done without delegation_mode"):
+        store3.update_node(post_upgrade["id"], status="done")
 
 
 def test_subtask_flexible_creation_and_strict_done_enforcement(tmp_path: Path):
