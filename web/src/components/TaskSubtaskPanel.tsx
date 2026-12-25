@@ -364,19 +364,17 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
                       />
                       <input
                         type="text"
-                        required
                         value={promptOrchId}
                         onChange={(e) => setPromptOrchId(e.target.value)}
-                        placeholder="Orch ID *"
+                        placeholder="Orch ID"
                         className="font-mono-tabular rounded-md border px-2 py-1 text-[11px] focus:outline-none"
                         style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                       />
                       <input
                         type="text"
-                        required
                         value={promptAgent}
                         onChange={(e) => setPromptAgent(e.target.value)}
-                        placeholder="Agent *"
+                        placeholder="Agent"
                         className="font-mono-tabular rounded-md border px-2 py-1 text-[11px] focus:outline-none"
                         style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
                       />

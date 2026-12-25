@@ -167,13 +167,26 @@ def test_http_api_mark_done_blocks_when_subtasks_incomplete(tmp_path: Path, monk
         assert payload["ok"] is False
         assert "1 of 1 subtasks are not done yet" in payload["message"]
 
-        # Complete subtask -> endpoint delegates cleanly
+        # Complete subtask -> endpoint delegates cleanly even if default DB has an unrelated incomplete subtask
         store.update_node(sub["id"], status="done", delegation_mode="human")
-        with patch.object(
-            tools_write,
-            "mark_done",
-            return_value={"ok": True, "task_id": "TaskApi1"},
-        ) as mock_mark:
+        other_db = tmp_path / "other_default.db"
+        other_store = TaskGraphStore(other_db)
+        other_store.create_node("Unrelated DB pending", root_task_id="TaskApi1", status="pending")
+        monkeypatch.setenv(GRAPH_DB_ENV_VAR, str(other_db))
+
+        from datetime import timezone
+
+        with (
+            patch.object(tools_write, "_ensure_write_context", return_value=None),
+            patch.object(tools_write, "_find_task_in_context", return_value=None),
+            patch.object(tools_write, "_load_config", return_value=MagicMock()),
+            patch.object(tools_write, "_configured_tz", return_value=timezone.utc),
+            patch.object(
+                tools_write,
+                "_apply_update",
+                return_value={"ok": True, "task_id": "TaskApi1"},
+            ) as mock_apply,
+        ):
             req2 = Request(
                 f"{base_url}/api/v1/tasks/TaskApi1/done",
                 data=b"{}",
@@ -184,4 +197,4 @@ def test_http_api_mark_done_blocks_when_subtasks_incomplete(tmp_path: Path, monk
                 assert resp.status == 200
                 data2 = json.loads(resp.read().decode("utf-8"))
                 assert data2["ok"] is True
-            mock_mark.assert_called_once()
+            mock_apply.assert_called_once()

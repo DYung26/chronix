@@ -840,16 +840,11 @@ class WebAppService:
         graph_store: Optional[Any] = None,
     ) -> dict[str, Any]:
         with self._lock:
-            if graph_store is not None:
-                subtask_err = graph_store.format_incomplete_subtasks_error(task_id)
-                if subtask_err:
-                    return {
-                        "ok": False,
-                        "error": "validation_error",
-                        "field": "task_id",
-                        "message": subtask_err,
-                    }
-            return tools_write.mark_done(task_id=task_id, source_token=source_token)
+            return tools_write._mark_done_impl(
+                task_id=task_id,
+                source_token=source_token,
+                graph_store=graph_store,
+            )
 
     def mark_undone(self, task_id: str, source_token: Optional[str] = None) -> dict[str, Any]:
         with self._lock:
