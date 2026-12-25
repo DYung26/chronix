@@ -3,10 +3,12 @@ import type {
   ConfigResponse,
   CreatedProjectInfo,
   DeadlinePreviewItem,
+  DelegationMode,
   GraphNode,
   GraphNodeStatus,
   GraphResponse,
   GraphRevision,
+  OrchestrationProvider,
   ProjectInfo,
   ScheduleResponse,
   StatusResponse,
@@ -124,6 +126,10 @@ export const api = {
     track?: string;
     ref?: string;
     depends?: string;
+    delegation_mode?: DelegationMode;
+    orchestration_provider?: string;
+    orchestration_id?: string;
+    assigned_agent?: string;
   }) =>
     request<{ ok: boolean; task_id: string; title: string; project_name: string }>("/api/v1/tasks", {
       method: "POST",
@@ -142,6 +148,10 @@ export const api = {
       track?: string;
       ref?: string;
       depends?: string;
+      delegation_mode?: DelegationMode | "-";
+      orchestration_provider?: string;
+      orchestration_id?: string;
+      assigned_agent?: string;
     }
   ) =>
     request<{ ok: boolean; task_id: string }>(`/api/v1/tasks/${encodeURIComponent(taskId)}`, {
@@ -325,6 +335,10 @@ export const api = {
     plan?: string;
     status?: GraphNodeStatus;
     assignee?: string | null;
+    delegation_mode?: DelegationMode | null;
+    orchestration_provider?: string | null;
+    orchestration_id?: string | null;
+    assigned_agent?: string | null;
     actor?: string;
     reason?: string;
   }) =>
@@ -341,6 +355,10 @@ export const api = {
       status?: GraphNodeStatus;
       parent_id?: string | null;
       assignee?: string | null;
+      delegation_mode?: DelegationMode | null;
+      orchestration_provider?: string | null;
+      orchestration_id?: string | null;
+      assigned_agent?: string | null;
       project?: string;
       root_task_id?: string | null;
       reason?: string;
@@ -351,6 +369,13 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(payload),
     }),
+
+  getOrchestrationProviders: () =>
+    request<{
+      ok: boolean;
+      default_provider: string | null;
+      providers: OrchestrationProvider[];
+    }>("/api/v1/orchestration/providers"),
 
   getAgentCapabilities: () =>
     request<{

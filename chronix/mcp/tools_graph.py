@@ -19,6 +19,14 @@ from chronix.core.graph import (
 from chronix.mcp.errors import command_error, not_found_error, validation_error
 
 
+def _configured_providers():
+    try:
+        from chronix.config import ChronixConfig
+        return ChronixConfig.load_or_default().get_orchestration_providers()
+    except Exception:
+        return None
+
+
 def graph_add_node(
     title: str,
     project: str = "",
@@ -30,15 +38,22 @@ def graph_add_node(
     raw_prompt: str = "",
     status: str = "pending",
     assignee: Optional[str] = None,
+    delegation_mode: Optional[str] = None,
+    orchestration_provider: Optional[str] = None,
+    orchestration_id: Optional[str] = None,
+    assigned_agent: Optional[str] = None,
     actor: str = "agent",
     reason: str = "created",
 ) -> dict[str, Any]:
     """Create a node in the progressive subtask graph and record its v1 revision.
 
     Supports recursive nesting via `parent_id`, mid-flight discovery tracking
-    via `discovered_from`, and DAG prerequisites via `depends_on`.
+    via `discovered_from`, DAG prerequisites via `depends_on`, and structured
+    delegation metadata (`delegation_mode`, `orchestration_provider`,
+    `orchestration_id`, `assigned_agent`). Subtasks do not require actor/delegation
+    at creation time unless created directly with `status="done"`.
     """
-    store = TaskGraphStore()
+    store = TaskGraphStore(providers=_configured_providers())
     try:
         node = store.create_node(
             title,
@@ -51,6 +66,10 @@ def graph_add_node(
             raw_prompt=raw_prompt,
             status=status,
             assignee=assignee,
+            delegation_mode=delegation_mode,
+            orchestration_provider=orchestration_provider,
+            orchestration_id=orchestration_id,
+            assigned_agent=assigned_agent,
             actor=actor,
             reason=reason,
         )
@@ -73,6 +92,10 @@ def graph_update_node(
     raw_prompt: Optional[str] = None,
     parent_id: Optional[str] = None,
     assignee: Optional[str] = None,
+    delegation_mode: Optional[str] = None,
+    orchestration_provider: Optional[str] = None,
+    orchestration_id: Optional[str] = None,
+    assigned_agent: Optional[str] = None,
     project: Optional[str] = None,
     root_task_id: Optional[str] = None,
     reason: str = "",
@@ -81,9 +104,11 @@ def graph_update_node(
     """Update a graph node, bumping its version and appending a revision diff.
 
     Only fields passed as non-None are modified. Provide `reason` to document
-    why the plan, status, or structure evolved.
+    why the plan, status, or structure evolved. Transitioning a subtask to
+    `status="done"` strictly requires actor/delegation metadata (`delegation_mode`
+    or `assignee`) to be recorded.
     """
-    store = TaskGraphStore()
+    store = TaskGraphStore(providers=_configured_providers())
     kwargs: dict[str, Any] = {"reason": reason, "actor": actor}
     if title is not None:
         kwargs["title"] = title
@@ -97,6 +122,14 @@ def graph_update_node(
         kwargs["parent_id"] = None if parent_id == "" else parent_id
     if assignee is not None:
         kwargs["assignee"] = None if assignee == "" else assignee
+    if delegation_mode is not None:
+        kwargs["delegation_mode"] = None if delegation_mode == "" else delegation_mode
+    if orchestration_provider is not None:
+        kwargs["orchestration_provider"] = None if orchestration_provider == "" else orchestration_provider
+    if orchestration_id is not None:
+        kwargs["orchestration_id"] = None if orchestration_id == "" else orchestration_id
+    if assigned_agent is not None:
+        kwargs["assigned_agent"] = None if assigned_agent == "" else assigned_agent
     if project is not None:
         kwargs["project"] = project
     if root_task_id is not None:

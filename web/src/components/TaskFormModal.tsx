@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Bot, Plus, Sparkles, X } from "lucide-react";
 import { api } from "../api/client";
-import type { ExecutionMode, ExecutionTrack, ProjectInfo } from "../types";
+import type { DelegationMode, ExecutionMode, ExecutionTrack, ProjectInfo } from "../types";
 import { AutoResizeTextarea } from "./AutoResizeTextarea";
 
 interface TaskFormModalProps {
@@ -32,6 +32,10 @@ export function TaskFormModal({
   const [refVal, setRefVal] = useState("");
   const [depends, setDepends] = useState("");
   const [tab, setTab] = useState("");
+  const [delegationMode, setDelegationMode] = useState<"" | DelegationMode>("human");
+  const [orchestrationProvider, setOrchestrationProvider] = useState("");
+  const [orchestrationId, setOrchestrationId] = useState("");
+  const [assignedAgent, setAssignedAgent] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   // AI Composer mode state
@@ -117,6 +121,10 @@ export function TaskFormModal({
     setRefVal("");
     setDepends("");
     setTab("");
+    setDelegationMode("human");
+    setOrchestrationProvider("");
+    setOrchestrationId("");
+    setAssignedAgent("");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -168,6 +176,13 @@ export function TaskFormModal({
         track,
         ref: refVal.trim() || undefined,
         depends: depends.trim() || undefined,
+        delegation_mode: delegationMode || undefined,
+        orchestration_provider:
+          delegationMode === "provider_agent" ? orchestrationProvider.trim() || undefined : undefined,
+        orchestration_id:
+          delegationMode === "provider_agent" ? orchestrationId.trim() || undefined : undefined,
+        assigned_agent:
+          delegationMode !== "human" ? assignedAgent.trim() || undefined : undefined,
       });
       onToast("success", "Task created", `${res.title} (${res.task_id})`);
       reset();
@@ -564,6 +579,73 @@ export function TaskFormModal({
                 style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
               />
             </div>
+          </div>
+
+          {/* Delegation / Orchestration */}
+          <div className="space-y-2 rounded-xl border p-3" style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-subtle)" }}>
+            <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
+              Actor / Delegation Mode
+            </label>
+            <div className="grid grid-cols-3 gap-1 rounded-lg border p-0.5" style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}>
+              {(
+                [
+                  { v: "human", l: "Human" },
+                  { v: "provider_agent", l: "Provider Agent" },
+                  { v: "internal_subagent", l: "Internal Subagent" },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.v}
+                  type="button"
+                  onClick={() => setDelegationMode(opt.v)}
+                  className="rounded-md py-1.5 text-[11px] font-medium cursor-pointer"
+                  style={{
+                    backgroundColor: delegationMode === opt.v ? "var(--bg-hover)" : "transparent",
+                    color: delegationMode === opt.v ? "var(--ink-primary)" : "var(--ink-muted)",
+                  }}
+                >
+                  {opt.l}
+                </button>
+              ))}
+            </div>
+            {delegationMode === "provider_agent" && (
+              <div className="grid grid-cols-3 gap-2 pt-1">
+                <input
+                  type="text"
+                  value={orchestrationProvider}
+                  onChange={(e) => setOrchestrationProvider(e.target.value)}
+                  placeholder="Provider (e.g. maestro)"
+                  className="rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none"
+                  style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                />
+                <input
+                  type="text"
+                  value={orchestrationId}
+                  onChange={(e) => setOrchestrationId(e.target.value)}
+                  placeholder="Orchestration ID *"
+                  className="font-mono-tabular rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none"
+                  style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                />
+                <input
+                  type="text"
+                  value={assignedAgent}
+                  onChange={(e) => setAssignedAgent(e.target.value)}
+                  placeholder="Assigned Agent *"
+                  className="font-mono-tabular rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none"
+                  style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+                />
+              </div>
+            )}
+            {delegationMode === "internal_subagent" && (
+              <input
+                type="text"
+                value={assignedAgent}
+                onChange={(e) => setAssignedAgent(e.target.value)}
+                placeholder="Subagent ID (e.g. internal:research)"
+                className="font-mono-tabular w-full rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none"
+                style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
+              />
+            )}
           </div>
         </div>
         )}

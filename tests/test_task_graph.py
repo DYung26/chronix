@@ -65,8 +65,8 @@ def test_recursive_subtasks_and_progress_rollups(tmp_path: Path):
         plan="Build DAG store + UI",
     )
     sub1 = store.create_node("Backend engine", parent_id=root["id"])
-    sub2 = store.create_node("Browser viewer", parent_id=root["id"], status="done")
-    leaf1a = store.create_node("SQLite schema", parent_id=sub1["id"], status="done")
+    sub2 = store.create_node("Browser viewer", parent_id=root["id"], status="done", delegation_mode="human")
+    leaf1a = store.create_node("SQLite schema", parent_id=sub1["id"], status="done", delegation_mode="human")
     leaf1b = store.create_node("Cycle detection", parent_id=sub1["id"], status="pending")
 
     # Children inherit project and root_task_id when omitted.
@@ -96,7 +96,12 @@ def test_recursive_subtasks_and_progress_rollups(tmp_path: Path):
     assert by_id[root["id"]]["percent_complete"] == 66.7
 
     # Completing leaf1b rolls up to 100% on both sub1 and root.
-    store.update_node(leaf1b["id"], status="done", reason="implemented DFS check")
+    store.update_node(
+        leaf1b["id"],
+        status="done",
+        delegation_mode="human",
+        reason="implemented DFS check",
+    )
     graph2 = store.get_graph(root_id=root["id"])
     by_id2 = {n["id"]: n for n in graph2["nodes"]}
     assert by_id2[sub1["id"]]["percent_complete"] == 100.0
@@ -182,11 +187,11 @@ def test_get_ready_nodes_unblocks_when_dependencies_finish(tmp_path: Path):
     assert [n["id"] for n in store.get_ready_nodes(project="alpha")] == []
 
     # Completing n1 unblocks n2 (but n3 is still blocked by n2)
-    store.update_node(n1["id"], status="done")
+    store.update_node(n1["id"], status="done", delegation_mode="human")
     assert [n["id"] for n in store.get_ready_nodes(project="alpha")] == [n2["id"]]
 
     # Completing n2 unblocks n3
-    store.update_node(n2["id"], status="done")
+    store.update_node(n2["id"], status="done", delegation_mode="human")
     assert [n["id"] for n in store.get_ready_nodes(project="alpha")] == [n3["id"]]
 
 
@@ -264,7 +269,7 @@ def test_tree_text_and_mermaid_export(tmp_path: Path):
     store = TaskGraphStore(tmp_path / "graph.db")
 
     root = store.create_node("Release v2", project="chronix")
-    c1 = store.create_node("DB migration", parent_id=root["id"], status="done")
+    c1 = store.create_node("DB migration", parent_id=root["id"], status="done", delegation_mode="human")
     c2 = store.create_node(
         "API endpoints",
         parent_id=root["id"],
@@ -274,7 +279,7 @@ def test_tree_text_and_mermaid_export(tmp_path: Path):
     store.update_node(c2["id"], plan="Add REST endpoints", reason="clarified scope")
 
     tree = store.render_tree_text(root_id=root["id"])
-    assert f"○ [{root['id']}] Release v2 (1/2)" in tree
+    assert f"○ [{root['id']}] <chronix> Release v2 (1/2)" in tree
     assert f"├── ● [{c1['id']}] DB migration" in tree
     assert f"└── ○ [{c2['id']}] API endpoints v2 @agent" in tree
 
@@ -395,7 +400,7 @@ def test_mcp_graph_tools(tmp_path: Path, monkeypatch):
     assert [n["id"] for n in ready_before["nodes"]] == [n1_id]
 
     upd = tools_graph.graph_update_node(
-        n1_id, status="done", reason="completed core auth"
+        n1_id, status="done", delegation_mode="human", reason="completed core auth"
     )
     assert upd["ok"] is True
     assert upd["node"]["version"] == 2
@@ -472,7 +477,7 @@ def test_http_api_graph_endpoints_and_viewer(tmp_path: Path):
         status, patched = _http_json(
             f"{base_url}/api/graph/nodes/{root_id}",
             method="PATCH",
-            body={"status": "done", "reason": "API routes implemented"},
+            body={"status": "done", "delegation_mode": "human", "reason": "API routes implemented"},
         )
         assert status == 200
         assert patched["node"]["version"] == 2

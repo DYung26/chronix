@@ -88,11 +88,15 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
   const handleCycleStatus = async (node: GraphNode) => {
     const next = NEXT_STATUS[node.status] || "done";
     try {
-      await api.updateGraphNode(node.id, {
+      const payload: Parameters<typeof api.updateGraphNode>[1] = {
         status: next,
         actor: "human",
         reason: `Cycled status to ${next} from Task Inspector`,
-      });
+      };
+      if (next === "done" && !node.delegation_mode && !node.assignee) {
+        payload.delegation_mode = "human";
+      }
+      await api.updateGraphNode(node.id, payload);
       await loadSubtasks();
     } catch (err) {
       onToast("error", "Could not update subtask", err instanceof Error ? err.message : String(err));
@@ -237,9 +241,21 @@ export function TaskSubtaskPanel({ taskId, project, onToast }: TaskSubtaskPanelP
                   {node.title}
                 </span>
               </button>
-              <span className="shrink-0 font-mono-tabular text-[10px]" style={{ color: "var(--ink-muted)" }}>
-                v{node.version}
-              </span>
+              <div className="flex shrink-0 items-center gap-1.5 font-mono-tabular text-[10px]">
+                {node.delegation_mode && (
+                  <span
+                    className="rounded px-1 py-0.5"
+                    style={{ backgroundColor: "var(--bg-surface)", color: "var(--primary)" }}
+                  >
+                    {node.delegation_mode === "provider_agent"
+                      ? `${node.orchestration_provider || "provider"}/${node.assigned_agent || "agent"}`
+                      : node.delegation_mode === "internal_subagent"
+                      ? `subagent:${node.assigned_agent || "internal"}`
+                      : "human"}
+                  </span>
+                )}
+                <span style={{ color: "var(--ink-muted)" }}>v{node.version}</span>
+              </div>
             </div>
           ))}
         </div>

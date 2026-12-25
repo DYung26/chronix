@@ -378,6 +378,87 @@ class NotifyConfig(BaseModel):
         return file_key or None
 
 
+class OrchestrationProviderConfig(BaseModel):
+    """Generic configuration for an external orchestration provider.
+
+    Chronix does not hardcode any specific provider in core domain code;
+    any provider name (e.g. ``maestro``, ``custom``) can be declared here
+    or referenced via the generic delegation contract.
+    """
+
+    name: str = Field(description="Unique provider identifier (e.g. 'maestro', 'custom')")
+    kind: str = Field(
+        default="external",
+        description="Provider transport/integration kind (e.g. 'external', 'cli', 'http', 'mcp')",
+    )
+    endpoint: Optional[str] = Field(
+        default=None,
+        description="Optional provider endpoint URL, binary path, or bridge target",
+    )
+    enabled: bool = Field(default=True, description="Whether this orchestration provider is enabled")
+    requires_orchestration_id: bool = Field(
+        default=True,
+        description="Require orchestration_id when delegating tasks/subtasks to this provider",
+    )
+    requires_assigned_agent: bool = Field(
+        default=True,
+        description="Require assigned_agent when delegating tasks/subtasks to this provider",
+    )
+    description: Optional[str] = Field(
+        default=None,
+        description="Optional human-readable description of this provider",
+    )
+
+    @field_validator("name", "kind")
+    @classmethod
+    def normalize_required_provider_str(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("Provider name and kind must be non-empty")
+        return stripped
+
+    @field_validator("endpoint", "description")
+    @classmethod
+    def normalize_optional_provider_str(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+
+class OrchestrationConfig(BaseModel):
+    """Orchestration provider registry and defaults."""
+
+    default_provider: Optional[str] = Field(
+        default=None,
+        description="Optional default external orchestration provider name",
+    )
+    providers: list[OrchestrationProviderConfig] = Field(
+        default_factory=list,
+        description="Configured external orchestration providers",
+    )
+
+    @field_validator("default_provider")
+    @classmethod
+    def normalize_default_provider(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+    @model_validator(mode="after")
+    def validate_provider_uniqueness(self):
+        seen: set[str] = set()
+        for provider in self.providers:
+            key = provider.name.lower()
+            if key in seen:
+                raise ValueError(
+                    f"Duplicate orchestration provider name '{provider.name}' in configuration"
+                )
+            seen.add(key)
+        return self
+
+
 class ChronixConfig(BaseModel):
     """Root configuration for chronix."""
 
@@ -386,6 +467,11 @@ class ChronixConfig(BaseModel):
     projects: list[ProjectConfig] = Field(default_factory=list, description="Projects to sync, each with one or more sources")
     startup: StartupConfig = Field(default_factory=StartupConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
+    orchestration: OrchestrationConfig = Field(default_factory=OrchestrationConfig)
+    orchestration_providers: list[OrchestrationProviderConfig] = Field(
+        default_factory=list,
+        description="Optional top-level [[orchestration_providers]] list (merged with orchestration.providers)",
+    )
 
     @model_validator(mode="after")
     def validate_project_name_uniqueness(self):
@@ -395,7 +481,28 @@ class ChronixConfig(BaseModel):
             if name in seen_names:
                 raise ValueError(f"Duplicate project name '{name}' found in configuration")
             seen_names.add(name)
+
+        seen_providers: set[str] = set()
+        for provider in (*self.orchestration.providers, *self.orchestration_providers):
+            key = provider.name.lower()
+            if key in seen_providers:
+                raise ValueError(
+                    f"Duplicate orchestration provider name '{provider.name}' found in configuration"
+                )
+            seen_providers.add(key)
         return self
+
+    def get_orchestration_providers(self) -> list[OrchestrationProviderConfig]:
+        """Return all configured orchestration providers (from orchestration.providers and [[orchestration_providers]])."""
+        return [*self.orchestration.providers, *self.orchestration_providers]
+
+    def find_orchestration_provider(self, name: str) -> Optional[OrchestrationProviderConfig]:
+        """Look up a configured orchestration provider by name (case-insensitive)."""
+        needle = name.strip().lower()
+        for provider in self.get_orchestration_providers():
+            if provider.name.lower() == needle:
+                return provider
+        return None
 
     def all_sources(self) -> list[SourceRef]:
         """Every configured source across every project, as SourceRefs.

@@ -15,7 +15,13 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Iterable, Iterator, Optional
+
+from chronix.core.delegation import (
+    format_delegation_badge,
+    validate_delegation_fields,
+    validate_subtask_done_actor,
+)
 
 DEFAULT_GRAPH_DB_PATH = Path.home() / ".local" / "share" / "chronix" / "task_graph.db"
 GRAPH_DB_ENV_VAR = "CHRONIX_GRAPH_DB"
@@ -43,6 +49,10 @@ TRACKED_FIELDS = (
     "status",
     "parent_id",
     "assignee",
+    "delegation_mode",
+    "orchestration_provider",
+    "orchestration_id",
+    "assigned_agent",
     "project",
     "root_task_id",
 )
@@ -102,9 +112,15 @@ def _generate_node_id() -> str:
 class TaskGraphStore:
     """SQLite store for progressive subtask DAGs and append-only revision history."""
 
-    def __init__(self, db_path: Optional[str | Path] = None) -> None:
+    def __init__(
+        self,
+        db_path: Optional[str | Path] = None,
+        *,
+        providers: Optional[Iterable[Any]] = None,
+    ) -> None:
         resolved = resolve_graph_db_path(db_path)
         self.db_path = resolved
+        self._providers = tuple(providers) if providers is not None else None
         self._memory_conn: Optional[sqlite3.Connection] = None
         if resolved != ":memory:":
             assert isinstance(resolved, Path)
@@ -155,6 +171,10 @@ class TaskGraphStore:
                     raw_prompt TEXT NOT NULL DEFAULT '',
                     status TEXT NOT NULL DEFAULT 'pending',
                     assignee TEXT,
+                    delegation_mode TEXT,
+                    orchestration_provider TEXT,
+                    orchestration_id TEXT,
+                    assigned_agent TEXT,
                     version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -192,9 +212,18 @@ class TaskGraphStore:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(nodes)").fetchall()}
             if "raw_prompt" not in cols:
                 conn.execute("ALTER TABLE nodes ADD COLUMN raw_prompt TEXT NOT NULL DEFAULT ''")
+            for col_name in (
+                "delegation_mode",
+                "orchestration_provider",
+                "orchestration_id",
+                "assigned_agent",
+            ):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE nodes ADD COLUMN {col_name} TEXT")
 
     @staticmethod
     def _row_to_node(row: sqlite3.Row) -> dict[str, Any]:
+        keys = row.keys()
         return {
             "id": row["id"],
             "project": row["project"],
@@ -203,9 +232,15 @@ class TaskGraphStore:
             "discovered_from": row["discovered_from"],
             "title": row["title"],
             "plan": row["plan"],
-            "raw_prompt": row["raw_prompt"] if "raw_prompt" in row.keys() else "",
+            "raw_prompt": row["raw_prompt"] if "raw_prompt" in keys else "",
             "status": row["status"],
             "assignee": row["assignee"],
+            "delegation_mode": row["delegation_mode"] if "delegation_mode" in keys else None,
+            "orchestration_provider": (
+                row["orchestration_provider"] if "orchestration_provider" in keys else None
+            ),
+            "orchestration_id": row["orchestration_id"] if "orchestration_id" in keys else None,
+            "assigned_agent": row["assigned_agent"] if "assigned_agent" in keys else None,
             "version": int(row["version"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -317,15 +352,52 @@ class TaskGraphStore:
         raw_prompt: str = "",
         status: str = "pending",
         assignee: Optional[str] = None,
+        delegation_mode: Optional[str] = None,
+        orchestration_provider: Optional[str] = None,
+        orchestration_id: Optional[str] = None,
+        assigned_agent: Optional[str] = None,
         actor: str = "user",
         reason: str = "created",
         node_id: Optional[str] = None,
+        providers: Optional[Iterable[Any]] = None,
     ) -> dict[str, Any]:
         """Create a new task graph node, optional edges, and its v1 revision."""
         clean_title = title.strip()
         if not clean_title:
             raise InvalidValueError("Node title must not be empty.")
         self._validate_status(status)
+
+        effective_providers = providers if providers is not None else self._providers
+        try:
+            if status == "done":
+                (
+                    clean_mode,
+                    clean_provider,
+                    clean_orch_id,
+                    clean_agent,
+                ) = validate_subtask_done_actor(
+                    delegation_mode=delegation_mode,
+                    orchestration_provider=orchestration_provider,
+                    orchestration_id=orchestration_id,
+                    assigned_agent=assigned_agent,
+                    assignee=assignee,
+                    providers=effective_providers,
+                )
+            else:
+                (
+                    clean_mode,
+                    clean_provider,
+                    clean_orch_id,
+                    clean_agent,
+                ) = validate_delegation_fields(
+                    delegation_mode=delegation_mode,
+                    orchestration_provider=orchestration_provider,
+                    orchestration_id=orchestration_id,
+                    assigned_agent=assigned_agent,
+                    providers=effective_providers,
+                )
+        except ValueError as exc:
+            raise InvalidValueError(str(exc)) from exc
 
         now = _utc_now_iso()
         deps = [d.strip() for d in (depends_on or []) if d and d.strip()]
@@ -362,8 +434,10 @@ class TaskGraphStore:
                 """
                 INSERT INTO nodes (
                     id, project, root_task_id, parent_id, discovered_from,
-                    title, plan, raw_prompt, status, assignee, version, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    title, plan, raw_prompt, status, assignee,
+                    delegation_mode, orchestration_provider, orchestration_id, assigned_agent,
+                    version, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                 """,
                 (
                     nid,
@@ -376,6 +450,10 @@ class TaskGraphStore:
                     raw_prompt or "",
                     status,
                     assignee,
+                    clean_mode,
+                    clean_provider,
+                    clean_orch_id,
+                    clean_agent,
                     now,
                     now,
                 ),
@@ -434,10 +512,15 @@ class TaskGraphStore:
         status: str | _UnsetType = _UNSET,
         parent_id: Optional[str] | _UnsetType = _UNSET,
         assignee: Optional[str] | _UnsetType = _UNSET,
+        delegation_mode: Optional[str] | _UnsetType = _UNSET,
+        orchestration_provider: Optional[str] | _UnsetType = _UNSET,
+        orchestration_id: Optional[str] | _UnsetType = _UNSET,
+        assigned_agent: Optional[str] | _UnsetType = _UNSET,
         project: str | _UnsetType = _UNSET,
         root_task_id: Optional[str] | _UnsetType = _UNSET,
         reason: str = "",
         actor: str = "user",
+        providers: Optional[Iterable[Any]] = None,
     ) -> dict[str, Any]:
         """Update tracked fields on a node, bump version, and append a revision diff."""
         with self._connect() as conn:
@@ -466,6 +549,94 @@ class TaskGraphStore:
             if not isinstance(root_task_id, _UnsetType):
                 proposed["root_task_id"] = root_task_id
 
+            # Compute resulting delegation fields (clearing provider/orch_id if
+            # explicitly switching away from provider_agent to human/internal_subagent
+            # unless caller explicitly supplied them).
+            raw_mode = (
+                current["delegation_mode"]
+                if isinstance(delegation_mode, _UnsetType)
+                else delegation_mode
+            )
+            raw_provider = (
+                current["orchestration_provider"]
+                if isinstance(orchestration_provider, _UnsetType)
+                else orchestration_provider
+            )
+            raw_orch_id = (
+                current["orchestration_id"]
+                if isinstance(orchestration_id, _UnsetType)
+                else orchestration_id
+            )
+            raw_agent = (
+                current["assigned_agent"]
+                if isinstance(assigned_agent, _UnsetType)
+                else assigned_agent
+            )
+
+            if (
+                not isinstance(delegation_mode, _UnsetType)
+                and raw_mode in ("human", "internal_subagent", None)
+            ):
+                if isinstance(orchestration_provider, _UnsetType):
+                    raw_provider = None
+                if isinstance(orchestration_id, _UnsetType):
+                    raw_orch_id = None
+
+            resulting_status = proposed.get("status", current["status"])
+            resulting_assignee = proposed.get("assignee", current["assignee"])
+            effective_providers = providers if providers is not None else self._providers
+
+            delegation_touched = any(
+                not isinstance(v, _UnsetType)
+                for v in (delegation_mode, orchestration_provider, orchestration_id, assigned_agent)
+            )
+            actor_or_delegation_touched = delegation_touched or not isinstance(assignee, _UnsetType)
+            transitioning_to_done = current["status"] != "done" and resulting_status == "done"
+
+            try:
+                if transitioning_to_done or (
+                    resulting_status == "done" and actor_or_delegation_touched
+                ):
+                    (
+                        clean_mode,
+                        clean_provider,
+                        clean_orch_id,
+                        clean_agent,
+                    ) = validate_subtask_done_actor(
+                        delegation_mode=raw_mode,
+                        orchestration_provider=raw_provider,
+                        orchestration_id=raw_orch_id,
+                        assigned_agent=raw_agent,
+                        assignee=resulting_assignee,
+                        providers=effective_providers,
+                    )
+                elif delegation_touched:
+                    (
+                        clean_mode,
+                        clean_provider,
+                        clean_orch_id,
+                        clean_agent,
+                    ) = validate_delegation_fields(
+                        delegation_mode=raw_mode,
+                        orchestration_provider=raw_provider,
+                        orchestration_id=raw_orch_id,
+                        assigned_agent=raw_agent,
+                        providers=effective_providers,
+                    )
+                else:
+                    clean_mode = current["delegation_mode"]
+                    clean_provider = current["orchestration_provider"]
+                    clean_orch_id = current["orchestration_id"]
+                    clean_agent = current["assigned_agent"]
+            except ValueError as exc:
+                raise InvalidValueError(str(exc)) from exc
+
+            if delegation_touched or clean_mode != current["delegation_mode"]:
+                proposed["delegation_mode"] = clean_mode
+                proposed["orchestration_provider"] = clean_provider
+                proposed["orchestration_id"] = clean_orch_id
+                proposed["assigned_agent"] = clean_agent
+
             changes: dict[str, dict[str, Any]] = {}
             for field, new_val in proposed.items():
                 old_val = current[field]
@@ -488,6 +659,10 @@ class TaskGraphStore:
                     status = ?,
                     parent_id = ?,
                     assignee = ?,
+                    delegation_mode = ?,
+                    orchestration_provider = ?,
+                    orchestration_id = ?,
+                    assigned_agent = ?,
                     project = ?,
                     root_task_id = ?,
                     version = ?,
@@ -501,6 +676,10 @@ class TaskGraphStore:
                     updated_values["status"],
                     updated_values["parent_id"],
                     updated_values["assignee"],
+                    updated_values["delegation_mode"],
+                    updated_values["orchestration_provider"],
+                    updated_values["orchestration_id"],
+                    updated_values["assigned_agent"],
                     updated_values["project"],
                     updated_values["root_task_id"],
                     next_version,
@@ -639,19 +818,47 @@ class TaskGraphStore:
                 nid for nid in selected_ids if nodes_by_id[nid]["project"] == project
             }
 
+        # Build dependency / blocking maps across the full graph so every node
+        # clearly exposes whether it is ready to run in parallel vs blocked.
+        status_by_id = {n["id"]: n["status"] for n in all_nodes}
+        prereqs_by_node: dict[str, set[str]] = {}
+        blocks_by_node: dict[str, set[str]] = {}
+        for edge in all_edges:
+            if edge["kind"] == "depends_on":
+                prereqs_by_node.setdefault(edge["from_id"], set()).add(edge["to_id"])
+                blocks_by_node.setdefault(edge["to_id"], set()).add(edge["from_id"])
+            elif edge["kind"] == "blocks":
+                prereqs_by_node.setdefault(edge["to_id"], set()).add(edge["from_id"])
+                blocks_by_node.setdefault(edge["from_id"], set()).add(edge["to_id"])
+
         enriched_nodes: list[dict[str, Any]] = []
         status_counts = {s: 0 for s in VALID_STATUSES}
+        ready_count = 0
         for n in all_nodes:
             if n["id"] not in selected_ids:
                 continue
             done_count, total_count = rollup_cache[n["id"]]
             pct = round((done_count / total_count) * 100.0, 1) if total_count > 0 else 0.0
+            prereqs = sorted(prereqs_by_node.get(n["id"], set()))
+            blocking = sorted(blocks_by_node.get(n["id"], set()))
+            blocked_by = [pid for pid in prereqs if status_by_id.get(pid) != "done"]
+            is_ready = n["status"] == "pending" and len(blocked_by) == 0
+            is_blocked = n["status"] == "blocked" or (
+                n["status"] in ("pending", "in_progress") and len(blocked_by) > 0
+            )
+            if is_ready:
+                ready_count += 1
             enriched = {
                 **n,
                 "done_count": done_count,
                 "total_count": total_count,
                 "percent_complete": pct,
                 "child_count": len(children_by_parent.get(n["id"], [])),
+                "depends_on": prereqs,
+                "blocks": blocking,
+                "blocked_by": blocked_by,
+                "is_ready": is_ready,
+                "is_blocked": is_blocked,
             }
             enriched_nodes.append(enriched)
             status_counts[n["status"]] = status_counts.get(n["status"], 0) + 1
@@ -668,6 +875,7 @@ class TaskGraphStore:
         summary = {
             "total": total_nodes,
             **status_counts,
+            "ready": ready_count,
             "percent_complete": summary_pct,
         }
 
@@ -752,8 +960,20 @@ class TaskGraphStore:
                 parts.append(f"({node['done_count']}/{node['total_count']})")
             if node["version"] > 1:
                 parts.append(f"v{node['version']}")
+            badge = format_delegation_badge(
+                delegation_mode=node.get("delegation_mode"),
+                orchestration_provider=node.get("orchestration_provider"),
+                orchestration_id=node.get("orchestration_id"),
+                assigned_agent=node.get("assigned_agent"),
+            )
+            if badge:
+                parts.append(f"[{badge}]")
             if node.get("assignee"):
                 parts.append(f"@{node['assignee']}")
+            if node.get("blocked_by"):
+                parts.append(f"(blocked by {', '.join(node['blocked_by'])})")
+            elif node.get("is_ready"):
+                parts.append("[ready]")
             return " ".join(parts)
 
         lines: list[str] = []

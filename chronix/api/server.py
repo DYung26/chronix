@@ -74,6 +74,12 @@ def make_handler(
     ui_dir = (static_dir if static_dir is not None else DEFAULT_STATIC_DIR).resolve()
     store_holder: dict[str, Optional[TaskGraphStore]] = {"store": graph_store}
 
+    def _get_graph_providers():
+        try:
+            return service._config().get_orchestration_providers()
+        except Exception:
+            return None
+
     def _get_graph_store() -> TaskGraphStore:
         if store_holder["store"] is None:
             store_holder["store"] = TaskGraphStore()
@@ -440,6 +446,11 @@ def make_handler(
                     self._send_json(_status_for_result(res), res)
                     return
 
+                if path == "/api/v1/orchestration/providers":
+                    res = service.list_orchestration_providers()
+                    self._send_json(_status_for_result(res), res)
+                    return
+
                 if path == "/api/v1/agents/capabilities":
                     from chronix.api.agent_bridge import get_agent_capabilities
 
@@ -490,8 +501,13 @@ def make_handler(
                             raw_prompt=body.get("raw_prompt") or "",
                             status=body.get("status") or "pending",
                             assignee=body.get("assignee") or None,
+                            delegation_mode=body.get("delegation_mode") or None,
+                            orchestration_provider=body.get("orchestration_provider") or None,
+                            orchestration_id=body.get("orchestration_id") or None,
+                            assigned_agent=body.get("assigned_agent") or None,
                             actor=body.get("actor") or "user",
                             reason=body.get("reason") or "created",
+                            providers=_get_graph_providers(),
                         )
                         self._send_json(
                             201,
@@ -712,10 +728,27 @@ def make_handler(
                             status=body["status"] if "status" in body else _UNSET,
                             parent_id=body["parent_id"] if "parent_id" in body else _UNSET,
                             assignee=body["assignee"] if "assignee" in body else _UNSET,
+                            delegation_mode=body["delegation_mode"] if "delegation_mode" in body else _UNSET,
+                            orchestration_provider=(
+                                body["orchestration_provider"]
+                                if "orchestration_provider" in body
+                                else _UNSET
+                            ),
+                            orchestration_id=(
+                                body["orchestration_id"]
+                                if "orchestration_id" in body
+                                else _UNSET
+                            ),
+                            assigned_agent=(
+                                body["assigned_agent"]
+                                if "assigned_agent" in body
+                                else _UNSET
+                            ),
                             project=body["project"] if "project" in body else _UNSET,
                             root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
                             reason=body.get("reason") or "",
                             actor=body.get("actor") or "user",
+                            providers=_get_graph_providers(),
                         )
                         self._send_json(200, {"ok": True, "node": node}, methods="GET, POST, PATCH, OPTIONS")
                     except NodeNotFoundError as exc:

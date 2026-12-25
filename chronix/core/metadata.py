@@ -258,6 +258,10 @@ KEY_TRACK = "track"
 KEY_REF = "ref"
 KEY_DEPENDS = "deps"
 KEY_CREATED = "created"
+KEY_DELEGATION_MODE = "delegation_mode"
+KEY_ORCHESTRATION_PROVIDER = "orchestration_provider"
+KEY_ORCHESTRATION_ID = "orchestration_id"
+KEY_ASSIGNED_AGENT = "assigned_agent"
 
 WELL_KNOWN_KEYS = (
     KEY_ID,
@@ -272,5 +276,9 @@ WELL_KNOWN_KEYS = (
     KEY_TRACK,
     KEY_REF,
     KEY_DEPENDS,
+    KEY_DELEGATION_MODE,
+    KEY_ORCHESTRATION_PROVIDER,
+    KEY_ORCHESTRATION_ID,
+    KEY_ASSIGNED_AGENT,
     KEY_CREATED,
 )

@@ -8,13 +8,17 @@ from typing import Any
 from chronix.core.metadata import (
     KEY_ACTIVE_SINCE,
     KEY_ACTUAL_DURATION,
+    KEY_ASSIGNED_AGENT,
     KEY_CREATED,
+    KEY_DELEGATION_MODE,
     KEY_DEPENDS,
     KEY_DURATION,
     KEY_ESTIMATE,
     KEY_EXTERNAL_DEADLINE,
     KEY_ID,
     KEY_MODE,
+    KEY_ORCHESTRATION_ID,
+    KEY_ORCHESTRATION_PROVIDER,
     KEY_TRACK,
     KEY_REF,
     KEY_SESSIONS,
@@ -437,6 +441,14 @@ def format_task_line(task: NewTask, tz: timezone = timezone.utc) -> str:
         fields[KEY_REF] = task.ref
     if task.depends is not None:
         fields[KEY_DEPENDS] = task.depends
+    if task.delegation_mode is not None:
+        fields[KEY_DELEGATION_MODE] = task.delegation_mode
+    if task.orchestration_provider is not None:
+        fields[KEY_ORCHESTRATION_PROVIDER] = task.orchestration_provider
+    if task.orchestration_id is not None:
+        fields[KEY_ORCHESTRATION_ID] = task.orchestration_id
+    if task.assigned_agent is not None:
+        fields[KEY_ASSIGNED_AGENT] = task.assigned_agent
     created = task.created if task.created is not None else datetime.now(timezone.utc)
     fields[KEY_CREATED] = serialize_created(created, tz)
     for k, v in task.extra.items():

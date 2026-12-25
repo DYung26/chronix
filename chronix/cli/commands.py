@@ -1650,6 +1650,10 @@ def add_command(args: list[str]) -> int:
     track: Optional[str] = None
     ref: Optional[str] = None
     deps: Optional[str] = None
+    delegation_mode: Optional[str] = None
+    orchestration_provider: Optional[str] = None
+    orchestration_id: Optional[str] = None
+    assigned_agent: Optional[str] = None
     remaining: list[str] = []
 
     from chronix.cli.interactive_prompts import prompt_value
@@ -1684,6 +1688,18 @@ def add_command(args: list[str]) -> int:
             i += 2 if has_value else 1
         elif arg == "--deps":
             deps = args[i + 1] if has_value else prompt_value("Deps (comma-separated refs)")
+            i += 2 if has_value else 1
+        elif arg == "--delegation-mode":
+            delegation_mode = args[i + 1] if has_value else prompt_value("Delegation mode (human/provider_agent/internal_subagent)")
+            i += 2 if has_value else 1
+        elif arg in ("--provider", "--orchestration-provider"):
+            orchestration_provider = args[i + 1] if has_value else prompt_value("Orchestration provider")
+            i += 2 if has_value else 1
+        elif arg == "--orchestration-id":
+            orchestration_id = args[i + 1] if has_value else prompt_value("Orchestration ID")
+            i += 2 if has_value else 1
+        elif arg == "--assigned-agent":
+            assigned_agent = args[i + 1] if has_value else prompt_value("Assigned agent")
             i += 2 if has_value else 1
         elif arg.startswith("--"):
             print_error(f"Unknown flag: {arg}")
@@ -1745,8 +1761,22 @@ def add_command(args: list[str]) -> int:
             console.print(f"  [cyan]{s.label()}[/cyan]")
         return 1
 
+    from chronix.core.delegation import validate_delegation_fields
     from chronix.core.models import generate_task_id
     from chronix.core.writer import NewTask
+
+    providers = tuple(config.get_orchestration_providers())
+    try:
+        clean_del_mode, clean_provider, clean_orch_id, clean_agent = validate_delegation_fields(
+            delegation_mode=delegation_mode,
+            orchestration_provider=orchestration_provider,
+            orchestration_id=orchestration_id,
+            assigned_agent=assigned_agent,
+            providers=providers,
+        )
+    except ValueError as e:
+        print_error(str(e))
+        return 1
 
     try:
         writer = _get_task_writer(tz, source_type=source.type, source=source)
@@ -1765,6 +1795,11 @@ def add_command(args: list[str]) -> int:
                 track=track,
                 ref=ref,
                 depends=deps,
+                delegation_mode=clean_del_mode,
+                orchestration_provider=clean_provider,
+                orchestration_id=clean_orch_id,
+                assigned_agent=clean_agent,
+                delegation_providers=providers,
             ),
         )
         _resync_project_sources(source.project_name, config)
@@ -3325,13 +3360,25 @@ def _parse_graph_flags(
     return positionals, flags
 
 
+def _configured_graph_providers():
+    try:
+        from chronix.config import ChronixConfig
+        config = _context.config or ChronixConfig.load_or_default()
+        return config.get_orchestration_providers()
+    except Exception:
+        return None
+
+
 def _graph_add_command(args: list[str]) -> int:
     from chronix.core.graph import GraphError, TaskGraphStore
 
     usage = (
         "Usage: graph add <title> [--project <p>] [--parent <id>] "
         "[--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] "
-        "[--plan <text>] [--raw-prompt <text>] [--assignee <name>] [--status <s>]"
+        "[--plan <text>] [--raw-prompt <text>] [--assignee <name>] "
+        "[--delegation-mode <human|provider_agent|internal_subagent>] "
+        "[--provider <name>] [--orchestration-id <id>] [--assigned-agent <agent>] "
+        "[--status <s>]"
     )
     try:
         positionals, flags = _parse_graph_flags(
@@ -3345,6 +3392,11 @@ def _graph_add_command(args: list[str]) -> int:
                 "--plan",
                 "--raw-prompt",
                 "--assignee",
+                "--delegation-mode",
+                "--provider",
+                "--orchestration-provider",
+                "--orchestration-id",
+                "--assigned-agent",
                 "--status",
                 "--actor",
                 "--reason",
@@ -3363,8 +3415,9 @@ def _graph_add_command(args: list[str]) -> int:
 
     depends_raw = flags.get("--depends", "")
     depends_on = [d.strip() for d in depends_raw.split(",") if d.strip()] if depends_raw else None
+    provider = flags.get("--provider") or flags.get("--orchestration-provider")
 
-    store = TaskGraphStore()
+    store = TaskGraphStore(providers=_configured_graph_providers())
     try:
         node = store.create_node(
             title,
@@ -3377,6 +3430,10 @@ def _graph_add_command(args: list[str]) -> int:
             raw_prompt=flags.get("--raw-prompt", ""),
             status=flags.get("--status", "pending"),
             assignee=flags.get("--assignee"),
+            delegation_mode=flags.get("--delegation-mode"),
+            orchestration_provider=provider,
+            orchestration_id=flags.get("--orchestration-id"),
+            assigned_agent=flags.get("--assigned-agent"),
             actor=flags.get("--actor", "user"),
             reason=flags.get("--reason", "created"),
         )
@@ -3393,8 +3450,10 @@ def _graph_update_command(args: list[str]) -> int:
 
     usage = (
         "Usage: graph update <id> [--title <t>] [--status <s>] [--plan <text>] "
-        "[--parent <id>] [--assignee <name>] [--project <p>] [--root-task <id>] "
-        "[--reason <why>] [--notify]"
+        "[--parent <id>] [--assignee <name>] "
+        "[--delegation-mode <human|provider_agent|internal_subagent>] "
+        "[--provider <name>] [--orchestration-id <id>] [--assigned-agent <agent>] "
+        "[--project <p>] [--root-task <id>] [--reason <why>] [--notify]"
     )
     try:
         positionals, flags = _parse_graph_flags(
@@ -3406,6 +3465,11 @@ def _graph_update_command(args: list[str]) -> int:
                 "--raw-prompt",
                 "--parent",
                 "--assignee",
+                "--delegation-mode",
+                "--provider",
+                "--orchestration-provider",
+                "--orchestration-id",
+                "--assigned-agent",
                 "--project",
                 "--root-task",
                 "--reason",
@@ -3440,12 +3504,27 @@ def _graph_update_command(args: list[str]) -> int:
         kwargs["parent_id"] = None if flags["--parent"] in ("-", "none", "") else flags["--parent"]
     if "--assignee" in flags:
         kwargs["assignee"] = None if flags["--assignee"] in ("-", "none", "") else flags["--assignee"]
+    if "--delegation-mode" in flags:
+        kwargs["delegation_mode"] = (
+            None if flags["--delegation-mode"] in ("-", "none", "") else flags["--delegation-mode"]
+        )
+    if "--provider" in flags or "--orchestration-provider" in flags:
+        raw_prov = flags.get("--provider", flags.get("--orchestration-provider", ""))
+        kwargs["orchestration_provider"] = None if raw_prov in ("-", "none", "") else raw_prov
+    if "--orchestration-id" in flags:
+        kwargs["orchestration_id"] = (
+            None if flags["--orchestration-id"] in ("-", "none", "") else flags["--orchestration-id"]
+        )
+    if "--assigned-agent" in flags:
+        kwargs["assigned_agent"] = (
+            None if flags["--assigned-agent"] in ("-", "none", "") else flags["--assigned-agent"]
+        )
     if "--project" in flags:
         kwargs["project"] = flags["--project"]
     if "--root-task" in flags:
         kwargs["root_task_id"] = None if flags["--root-task"] in ("-", "none", "") else flags["--root-task"]
 
-    store = TaskGraphStore()
+    store = TaskGraphStore(providers=_configured_graph_providers())
     try:
         node = store.update_node(node_id, **kwargs)
     except GraphError as e:
@@ -3479,6 +3558,76 @@ def _graph_update_command(args: list[str]) -> int:
         except Exception as exc:
             print_warning(f"Failed to send blocked-task WhatsApp alert: {exc}")
 
+    return 0
+
+
+def _graph_done_command(args: list[str]) -> int:
+    """Shortcut for marking a graph subtask done with required actor/delegation metadata."""
+    from chronix.core.graph import GraphError, TaskGraphStore
+
+    usage = (
+        "Usage: graph done <id> [--delegation-mode <human|provider_agent|internal_subagent>] "
+        "[--provider <name>] [--orchestration-id <id>] [--assigned-agent <agent>] "
+        "[--assignee <name>] [--reason <why>] [--actor <actor>]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--delegation-mode",
+                "--provider",
+                "--orchestration-provider",
+                "--orchestration-id",
+                "--assigned-agent",
+                "--assignee",
+                "--reason",
+                "--actor",
+            },
+        )
+    except ValueError as e:
+        print_error(str(e))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if not positionals:
+        print_error("Node ID is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    node_id = positionals[0]
+    kwargs: dict[str, Any] = {
+        "status": "done",
+        "reason": flags.get("--reason", "completed"),
+        "actor": flags.get("--actor", "user"),
+    }
+    if "--assignee" in flags:
+        kwargs["assignee"] = None if flags["--assignee"] in ("-", "none", "") else flags["--assignee"]
+    if "--delegation-mode" in flags:
+        kwargs["delegation_mode"] = (
+            None if flags["--delegation-mode"] in ("-", "none", "") else flags["--delegation-mode"]
+        )
+    if "--provider" in flags or "--orchestration-provider" in flags:
+        raw_prov = flags.get("--provider", flags.get("--orchestration-provider", ""))
+        kwargs["orchestration_provider"] = None if raw_prov in ("-", "none", "") else raw_prov
+    if "--orchestration-id" in flags:
+        kwargs["orchestration_id"] = (
+            None if flags["--orchestration-id"] in ("-", "none", "") else flags["--orchestration-id"]
+        )
+    if "--assigned-agent" in flags:
+        kwargs["assigned_agent"] = (
+            None if flags["--assigned-agent"] in ("-", "none", "") else flags["--assigned-agent"]
+        )
+
+    store = TaskGraphStore(providers=_configured_graph_providers())
+    try:
+        node = store.update_node(node_id, **kwargs)
+    except GraphError as e:
+        print_error(str(e))
+        return 1
+
+    print_success(
+        f"Marked done [{node['id']}] {node['title']} [v{node['version']}]"
+    )
     return 0
 
 
@@ -3597,8 +3746,9 @@ def graph_command(args: list[str]) -> int:
     """
     if not args or args[0] in ("-h", "--help", "help"):
         console.print("[bold]Usage:[/bold]")
-        console.print("  graph add <title> [--project <p>] [--parent <id>] [--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] [--plan <text>] [--assignee <name>]")
-        console.print("  graph update <id> [--title <t>] [--status <s>] [--plan <text>] [--parent <id>] [--assignee <name>] [--reason <why>]")
+        console.print("  graph add <title> [--project <p>] [--parent <id>] [--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] [--plan <text>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>]")
+        console.print("  graph update <id> [--title <t>] [--status <s>] [--plan <text>] [--parent <id>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--reason <why>]")
+        console.print("  graph done <id> [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--assignee <name>] [--reason <why>]")
         console.print("  graph show [<id>] [--project <p>] [--mermaid]")
         console.print("  graph history <id>")
         console.print("  graph ready [--project <p>]")
@@ -3608,13 +3758,14 @@ def graph_command(args: list[str]) -> int:
     handlers = {
         "add": _graph_add_command,
         "update": _graph_update_command,
+        "done": _graph_done_command,
         "show": _graph_show_command,
         "history": _graph_history_command,
         "ready": _graph_ready_command,
     }
     handler = handlers.get(subcmd)
     if handler is None:
-        print_error(f"Unknown graph subcommand: '{subcmd}'. Expected: add, update, show, history, ready")
+        print_error(f"Unknown graph subcommand: '{subcmd}'. Expected: add, update, done, show, history, ready")
         return 1
     return handler(rest)
 
