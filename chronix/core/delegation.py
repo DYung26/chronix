@@ -27,6 +27,41 @@ VALID_DELEGATION_MODES: tuple[str, ...] = (
     "internal_subagent",
 )
 
+LEGACY_MIGRATION_ORCHESTRATION_ID = "migrated-legacy"
+
+
+def classify_legacy_assignee(
+    assignee: Optional[str],
+) -> Optional[tuple[DelegationMode, Optional[str], Optional[str], Optional[str]]]:
+    """Map a legacy ``assignee`` string to structured delegation fields for migration.
+
+    Returns ``(delegation_mode, orchestration_provider, orchestration_id, assigned_agent)``
+    or ``None`` if ``assignee`` is empty/whitespace.
+    """
+    raw = normalize_optional_field(assignee)
+    if raw is None:
+        return None
+
+    lower = raw.lower()
+    if lower == "human":
+        return ("human", None, None, None)
+
+    if lower.startswith("maestro:"):
+        agent = raw[len("maestro:") :].strip() or "maestro"
+        return ("provider_agent", "maestro", LEGACY_MIGRATION_ORCHESTRATION_ID, agent)
+
+    if lower.startswith("maestro "):
+        agent = raw[len("maestro ") :].strip() or "maestro"
+        return ("provider_agent", "maestro", LEGACY_MIGRATION_ORCHESTRATION_ID, agent)
+
+    if lower.startswith("internal:"):
+        return ("internal_subagent", None, None, raw)
+
+    if "agent" in lower or "subagent" in lower:
+        return ("internal_subagent", None, None, raw)
+
+    return ("human", None, None, None)
+
 
 class OrchestrationProviderLike(Protocol):
     """Minimal structural protocol for an orchestration provider config entry."""
@@ -137,13 +172,13 @@ def validate_subtask_done_actor(
     orchestration_provider: Optional[str] = None,
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
-    assignee: Optional[str] = None,
     providers: Optional[Iterable[OrchestrationProviderLike]] = None,
-) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
-    """Enforce that a subtask transitioning to ``status='done'`` records who/what ran it.
+) -> tuple[str, Optional[str], Optional[str], Optional[str]]:
+    """Enforce that a subtask transitioning to ``status='done'`` records delegation_mode.
 
-    Requires either ``delegation_mode`` (validated against the provider contract)
-    or a non-empty legacy ``assignee``.
+    Strictly requires ``delegation_mode`` (``'human'``, ``'provider_agent'`` with
+    required provider metadata, or ``'internal_subagent'``) with no legacy
+    ``assignee`` fallback.
     """
     mode, provider, orch_id, agent = validate_delegation_fields(
         delegation_mode=delegation_mode,
@@ -152,12 +187,11 @@ def validate_subtask_done_actor(
         assigned_agent=assigned_agent,
         providers=providers,
     )
-    clean_assignee = normalize_optional_field(assignee)
-    if mode is None and clean_assignee is None:
+    if mode is None:
         raise ValueError(
-            "Cannot mark subtask done without actor/delegation recorded. "
+            "Cannot mark subtask done without delegation_mode recorded. "
             "Set delegation_mode ('human', 'provider_agent' with orchestration_provider, "
-            "orchestration_id, and assigned_agent, or 'internal_subagent') or assignee "
+            "orchestration_id, and assigned_agent, or 'internal_subagent') "
             "before marking status='done'."
         )
     return mode, provider, orch_id, agent

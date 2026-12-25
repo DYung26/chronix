@@ -231,6 +231,7 @@ def test_evolution_history_captures_exact_diffs_and_reasons(tmp_path: Path):
         title="Implement adaptive sync",
         status="done",
         assignee="agent-1",
+        delegation_mode="internal_subagent",
         reason="shipped with tests",
         actor="agent-1",
     )
@@ -255,6 +256,7 @@ def test_evolution_history_captures_exact_diffs_and_reasons(tmp_path: Path):
         "title": {"from": "Implement sync", "to": "Implement adaptive sync"},
         "status": {"from": "in_progress", "to": "done"},
         "assignee": {"from": "human", "to": "agent-1"},
+        "delegation_mode": {"from": None, "to": "internal_subagent"},
     }
     assert history[2]["snapshot"]["version"] == 3
     assert history[2]["snapshot"]["title"] == "Implement adaptive sync"

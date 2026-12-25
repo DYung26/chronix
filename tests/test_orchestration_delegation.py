@@ -284,7 +284,7 @@ def test_mcp_and_cli_add_task_delegation_enforcement(tmp_path: Path, monkeypatch
 # ---------------------------------------------------------------------------
 
 
-def test_sqlite_migration_adds_delegation_columns_safely(tmp_path: Path):
+def test_sqlite_migration_adds_delegation_columns_and_migrates_legacy_assignees(tmp_path: Path):
     db_path = tmp_path / "legacy.db"
     conn = sqlite3.connect(str(db_path))
     conn.executescript(
@@ -303,20 +303,146 @@ def test_sqlite_migration_adds_delegation_columns_safely(tmp_path: Path):
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
-        INSERT INTO nodes (id, project, title, status, version, created_at, updated_at)
-        VALUES ('n_legacy1', 'chronix', 'Legacy subtask', 'pending', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        INSERT INTO nodes (id, project, title, status, assignee, version, created_at, updated_at)
+        VALUES
+            ('n_none', 'chronix', 'No assignee', 'pending', NULL, 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n_blank', 'chronix', 'Blank assignee', 'pending', '   ', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n_human', 'chronix', 'Human assignee', 'pending', 'Human', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n_maestro_colon', 'chronix', 'Maestro colon', 'in_progress', 'maestro:planner-agent', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n_maestro_space', 'chronix', 'Maestro space', 'in_progress', 'Maestro project-orchestrator', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n_internal', 'chronix', 'Internal subagent', 'pending', 'internal:research', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n_agent', 'chronix', 'Agent prefix', 'in_progress', 'agent:gpt-6', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'),
+            ('n_free_human', 'chronix', 'Free text person', 'done', 'alice', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
         """
     )
     conn.commit()
     conn.close()
 
     store = TaskGraphStore(db_path)
-    node = store.get_node("n_legacy1")
+
+    # Empty/blank assignees remain unmigrated (delegation_mode stays None)
+    for nid in ("n_none", "n_blank"):
+        node = store.get_node(nid)
+        assert node is not None
+        assert node["delegation_mode"] is None
+        assert node["orchestration_provider"] is None
+        assert node["orchestration_id"] is None
+        assert node["assigned_agent"] is None
+
+    # 'Human' -> human
+    n_human = store.get_node("n_human")
+    assert n_human["delegation_mode"] == "human"
+    assert n_human["orchestration_provider"] is None
+    assert n_human["orchestration_id"] is None
+    assert n_human["assigned_agent"] is None
+
+    # 'maestro:planner-agent' -> provider_agent
+    n_mc = store.get_node("n_maestro_colon")
+    assert n_mc["delegation_mode"] == "provider_agent"
+    assert n_mc["orchestration_provider"] == "maestro"
+    assert n_mc["orchestration_id"] == "migrated-legacy"
+    assert n_mc["assigned_agent"] == "planner-agent"
+
+    # 'Maestro project-orchestrator' -> provider_agent
+    n_ms = store.get_node("n_maestro_space")
+    assert n_ms["delegation_mode"] == "provider_agent"
+    assert n_ms["orchestration_provider"] == "maestro"
+    assert n_ms["orchestration_id"] == "migrated-legacy"
+    assert n_ms["assigned_agent"] == "project-orchestrator"
+
+    # 'internal:research' -> internal_subagent
+    n_int = store.get_node("n_internal")
+    assert n_int["delegation_mode"] == "internal_subagent"
+    assert n_int["orchestration_provider"] is None
+    assert n_int["orchestration_id"] is None
+    assert n_int["assigned_agent"] == "internal:research"
+
+    # 'agent:gpt-6' -> internal_subagent preserving original value
+    n_ag = store.get_node("n_agent")
+    assert n_ag["delegation_mode"] == "internal_subagent"
+    assert n_ag["orchestration_provider"] is None
+    assert n_ag["orchestration_id"] is None
+    assert n_ag["assigned_agent"] == "agent:gpt-6"
+
+    # Free text without agent/subagent -> human
+    n_free = store.get_node("n_free_human")
+    assert n_free["delegation_mode"] == "human"
+    assert n_free["assigned_agent"] is None
+
+    # Migrated rows increment version and record a consistent revision entry
+    assert n_mc["version"] == 2
+    mc_history = store.get_history("n_maestro_colon")
+    assert len(mc_history) == 1
+    assert mc_history[0]["version"] == 2
+    assert mc_history[0]["actor"] == "system:migration"
+    assert mc_history[0]["changes"]["delegation_mode"] == {"from": None, "to": "provider_agent"}
+    assert mc_history[0]["changes"]["orchestration_provider"] == {"from": None, "to": "maestro"}
+    assert mc_history[0]["changes"]["orchestration_id"] == {"from": None, "to": "migrated-legacy"}
+    assert mc_history[0]["changes"]["assigned_agent"] == {"from": None, "to": "planner-agent"}
+    assert mc_history[0]["snapshot"]["delegation_mode"] == "provider_agent"
+    assert mc_history[0]["snapshot"]["version"] == 2
+
+    # Migrated rows can now transition to done cleanly under strict enforcement
+    done_ms = store.update_node("n_maestro_space", status="done", reason="completed")
+    assert done_ms["status"] == "done"
+
+    # Re-initializing the store is idempotent (0 rows left to migrate, existing rows untouched)
+    store2 = TaskGraphStore(db_path)
+    assert store2.get_node("n_maestro_colon")["assigned_agent"] == "planner-agent"
+    assert store2.get_node("n_maestro_colon")["version"] == 2
+    with store2._connect() as c:
+        remaining = c.execute(
+            "SELECT COUNT(*) FROM nodes WHERE delegation_mode IS NULL AND assignee IS NOT NULL AND TRIM(assignee) != ''"
+        ).fetchone()[0]
+    assert remaining == 0
+
+    # Post-upgrade nodes created with assignee only MUST NOT be auto-migrated on reopen
+    post_upgrade = store2.create_node("Post-upgrade legacy assignee", project="chronix", assignee="alice")
+    store3 = TaskGraphStore(db_path)
+    reopened = store3.get_node(post_upgrade["id"])
+    assert reopened is not None
+    assert reopened["delegation_mode"] is None
+    with pytest.raises(InvalidValueError, match="Cannot mark subtask done without delegation_mode"):
+        store3.update_node(post_upgrade["id"], status="done")
+
+
+def test_concurrent_legacy_assignee_migration_serializes_cleanly(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    db_path = tmp_path / "concurrent_legacy.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE nodes (
+            id TEXT PRIMARY KEY,
+            project TEXT NOT NULL DEFAULT '',
+            root_task_id TEXT,
+            parent_id TEXT,
+            discovered_from TEXT,
+            title TEXT NOT NULL,
+            plan TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            assignee TEXT,
+            version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO nodes (id, project, title, status, assignee, version, created_at, updated_at)
+        VALUES ('n_race', 'chronix', 'Race node', 'in_progress', 'agent:gpt-6', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        stores = list(pool.map(lambda _: TaskGraphStore(db_path), range(6)))
+
+    node = stores[0].get_node("n_race")
     assert node is not None
-    assert node["delegation_mode"] is None
-    assert node["orchestration_provider"] is None
-    assert node["orchestration_id"] is None
-    assert node["assigned_agent"] is None
+    assert node["delegation_mode"] == "internal_subagent"
+    assert node["assigned_agent"] == "agent:gpt-6"
+    assert node["version"] == 2
+    assert len(stores[0].get_history("n_race")) == 1
 
 
 def test_subtask_flexible_creation_and_strict_done_enforcement(tmp_path: Path):
@@ -331,12 +457,12 @@ def test_subtask_flexible_creation_and_strict_done_enforcement(tmp_path: Path):
     sub = store.update_node(sub["id"], status="in_progress", reason="started")
     assert sub["status"] == "in_progress"
 
-    # Marking done WITHOUT delegation_mode or assignee MUST fail
-    with pytest.raises(InvalidValueError, match="Cannot mark subtask done without actor/delegation"):
+    # Marking done WITHOUT delegation_mode MUST fail
+    with pytest.raises(InvalidValueError, match="Cannot mark subtask done without delegation_mode"):
         store.update_node(sub["id"], status="done", reason="finished")
 
-    # Creating directly with status='done' without actor/delegation MUST fail
-    with pytest.raises(InvalidValueError, match="Cannot mark subtask done without actor/delegation"):
+    # Creating directly with status='done' without delegation_mode MUST fail
+    with pytest.raises(InvalidValueError, match="Cannot mark subtask done without delegation_mode"):
         store.create_node("Instant done", project="chronix", status="done")
 
     # Marking done with provider_agent missing orchestration_id MUST fail
@@ -376,10 +502,17 @@ def test_subtask_flexible_creation_and_strict_done_enforcement(tmp_path: Path):
     assert done_sub2["status"] == "done"
     assert done_sub2["delegation_mode"] == "internal_subagent"
 
-    # Legacy assignee backwards compatibility when marking done
+    # Legacy assignee alone is NO LONGER sufficient when marking done (strict delegation_mode)
     sub3 = store.create_node("Manual check", project="chronix", assignee="alice")
-    done_sub3 = store.update_node(sub3["id"], status="done")
+    with pytest.raises(InvalidValueError, match="Cannot mark subtask done without delegation_mode"):
+        store.update_node(sub3["id"], status="done")
+    with pytest.raises(InvalidValueError, match="Cannot mark subtask done without delegation_mode"):
+        store.create_node("Instant legacy done", project="chronix", status="done", assignee="alice")
+
+    # Providing delegation_mode succeeds
+    done_sub3 = store.update_node(sub3["id"], status="done", delegation_mode="human")
     assert done_sub3["status"] == "done"
+    assert done_sub3["delegation_mode"] == "human"
 
 
 def test_parallel_readiness_and_blocked_visibility_in_graph(tmp_path: Path):
