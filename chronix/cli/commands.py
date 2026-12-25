@@ -2288,13 +2288,13 @@ def _ensure_all_sources_loaded_for_pr_check(config) -> Optional[str]:
     if not configured_sources:
         return None
     loaded_sources = {
-        (p.project_context.project_name, p.project_context.source, p.project_context.document_id)
+        (p.project_context.project_id, p.project_context.source, p.project_context.document_id)
         for p in _context.projects
     }
     if not configured_sources.issubset(loaded_sources):
         sync_rc = sync_command([])
         loaded_sources = {
-            (p.project_context.project_name, p.project_context.source, p.project_context.document_id)
+            (p.project_context.project_id, p.project_context.source, p.project_context.document_id)
             for p in _context.projects
         }
         if sync_rc != 0 or not configured_sources.issubset(loaded_sources):
