@@ -215,6 +215,9 @@ class TaskGraphStore:
                 );
                 """
             )
+            if conn.in_transaction:
+                conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(nodes)").fetchall()}
             if "raw_prompt" not in cols:
                 conn.execute("ALTER TABLE nodes ADD COLUMN raw_prompt TEXT NOT NULL DEFAULT ''")
@@ -231,7 +234,12 @@ class TaskGraphStore:
     LEGACY_ASSIGNEE_MIGRATION_NAME = "migrate_legacy_assignees_v1"
 
     def _run_legacy_assignee_migration_once(self, conn: sqlite3.Connection) -> int:
-        """Run the legacy assignee backfill at most once per database."""
+        """Run the legacy assignee backfill at most once per database.
+
+        Must be called inside an active write transaction (``BEGIN IMMEDIATE``)
+        so concurrent store initializations serialize cleanly without duplicate
+        migration work or UNIQUE constraint failures.
+        """
         already_applied = conn.execute(
             "SELECT 1 FROM schema_migrations WHERE name = ?",
             (self.LEGACY_ASSIGNEE_MIGRATION_NAME,),

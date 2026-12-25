@@ -406,6 +406,45 @@ def test_sqlite_migration_adds_delegation_columns_and_migrates_legacy_assignees(
         store3.update_node(post_upgrade["id"], status="done")
 
 
+def test_concurrent_legacy_assignee_migration_serializes_cleanly(tmp_path: Path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    db_path = tmp_path / "concurrent_legacy.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.executescript(
+        """
+        CREATE TABLE nodes (
+            id TEXT PRIMARY KEY,
+            project TEXT NOT NULL DEFAULT '',
+            root_task_id TEXT,
+            parent_id TEXT,
+            discovered_from TEXT,
+            title TEXT NOT NULL,
+            plan TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            assignee TEXT,
+            version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        INSERT INTO nodes (id, project, title, status, assignee, version, created_at, updated_at)
+        VALUES ('n_race', 'chronix', 'Race node', 'in_progress', 'agent:gpt-6', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        stores = list(pool.map(lambda _: TaskGraphStore(db_path), range(6)))
+
+    node = stores[0].get_node("n_race")
+    assert node is not None
+    assert node["delegation_mode"] == "internal_subagent"
+    assert node["assigned_agent"] == "agent:gpt-6"
+    assert node["version"] == 2
+    assert len(stores[0].get_history("n_race")) == 1
+
+
 def test_subtask_flexible_creation_and_strict_done_enforcement(tmp_path: Path):
     store = TaskGraphStore(tmp_path / "graph.db")
 
