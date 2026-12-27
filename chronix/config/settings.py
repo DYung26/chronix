@@ -8,8 +8,22 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 import tomllib
 import tomli_w
 
+from chronix.core.taxonomy import (
+    CATEGORY_DIRECTORY,
+    CATEGORY_NO_PROJECT,
+    CATEGORY_NON_DIRECTORY,
+    ProjectTaxonomy,
+    TaskCategory,
+    ensure_local_task_file,
+    load_taxonomy,
+    resolve_no_project_file,
+    resolve_non_dir_base_dir,
+    validate_task_category,
+)
+
 DEFAULT_NOTIFY_API_URL = "http://127.0.0.1:3000"
 NOTIFY_ENV_FILE_ENV_VAR = "CHRONIX_NOTIFY_ENV_FILE"
+CONFIG_PATH_ENV_VAR = "CHRONIX_CONFIG_PATH"
 
 
 def _load_notify_env_file() -> dict[str, str]:
@@ -188,6 +202,10 @@ class ProjectConfig(BaseModel):
     """
 
     name: str = Field(description="The project's identity. Used for lookups, priority, and as the project label shown in commands.")
+    category: Optional[TaskCategory] = Field(
+        default=None,
+        description="Explicit task category (directory, non_directory, or no_project). Auto-resolved from registry.yaml when omitted.",
+    )
     priority: Optional[int] = Field(
         default=None,
         description=(
@@ -224,6 +242,13 @@ class ProjectConfig(BaseModel):
     def label(self) -> str:
         """Format for display: the project's name."""
         return self.name
+
+    def effective_category(self, taxonomy: Optional[ProjectTaxonomy] = None) -> TaskCategory:
+        """Return explicit category if set, else classify via registry taxonomy."""
+        if self.category is not None:
+            return self.category
+        tax = taxonomy if taxonomy is not None else load_taxonomy()
+        return tax.classify(self.name)
 
 
 class GoogleDocsConfig(BaseModel):
@@ -301,6 +326,7 @@ class SourceRef(BaseModel):
     priority: Optional[int] = None
     root_tab_id: Optional[str] = None
     project_tab: Optional[str] = None
+    task_category: TaskCategory = CATEGORY_DIRECTORY
 
     def label(self) -> str:
         """Format for display: the owning project's name."""
@@ -459,6 +485,35 @@ class OrchestrationConfig(BaseModel):
         return self
 
 
+class TaxonomyConfig(BaseModel):
+    """Configuration for explicit 3-category project/task resolution and local fallbacks."""
+
+    registry_path: Optional[str] = Field(
+        default=None,
+        description="Path to mes-projets/registry.yaml (fallback: CHRONIX_PROJECT_REGISTRY env var or ~/Projects/mes-projets/registry.yaml)",
+    )
+    no_project_file: Optional[str] = Field(
+        default=None,
+        description="Canonical local markdown file for no_project tasks (fallback: CHRONIX_NO_PROJECT_FILE or ~/.local/share/chronix/no_project.md)",
+    )
+    non_dir_dir: Optional[str] = Field(
+        default=None,
+        description="Directory for non_directory project fallback markdown files (fallback: CHRONIX_NON_DIR_DIR or ~/.local/share/chronix/non_dir/)",
+    )
+    enable_no_project: bool = Field(
+        default=True,
+        description="Enable the canonical no_project local file source for unattached tasks",
+    )
+
+    @field_validator("registry_path", "no_project_file", "non_dir_dir")
+    @classmethod
+    def normalize_optional_path(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        stripped = v.strip()
+        return stripped or None
+
+
 class ChronixConfig(BaseModel):
     """Root configuration for chronix."""
 
@@ -472,6 +527,7 @@ class ChronixConfig(BaseModel):
         default_factory=list,
         description="Optional top-level [[orchestration_providers]] list (merged with orchestration.providers)",
     )
+    taxonomy: TaxonomyConfig = Field(default_factory=TaxonomyConfig)
 
     @model_validator(mode="after")
     def validate_project_name_uniqueness(self):
@@ -504,6 +560,21 @@ class ChronixConfig(BaseModel):
                 return provider
         return None
 
+    def get_taxonomy(self) -> ProjectTaxonomy:
+        """Load the project/task taxonomy using this config's registry path."""
+        return load_taxonomy(self.taxonomy.registry_path)
+
+    def no_project_file_path(self) -> Path:
+        """Resolve the canonical local markdown file path for no_project tasks."""
+        return resolve_no_project_file(self.taxonomy.no_project_file)
+
+    def non_dir_file_path(self, project_name: str) -> Path:
+        """Resolve the local markdown fallback file path for a non-directory project."""
+        return self.get_taxonomy().non_dir_local_file_path(
+            project_name,
+            base_dir=self.taxonomy.non_dir_dir,
+        )
+
     def all_sources(self) -> list[SourceRef]:
         """Every configured source across every project, as SourceRefs.
 
@@ -512,8 +583,10 @@ class ChronixConfig(BaseModel):
         ordering has no scheduling significance -- sync/aggregation treat
         all sources as peers regardless of position here.
         """
+        taxonomy = self.get_taxonomy()
         refs = []
         for project in self.projects:
+            category = project.effective_category(taxonomy)
             for source in project.sources:
                 if source.type == "google_docs":
                     refs.append(SourceRef(
@@ -523,6 +596,7 @@ class ChronixConfig(BaseModel):
                         priority=project.priority,
                         root_tab_id=source.root_tab_id,
                         project_tab=source.project_tab,
+                        task_category=category,
                     ))
                 else:
                     refs.append(SourceRef(
@@ -530,7 +604,85 @@ class ChronixConfig(BaseModel):
                         source_id=source.file_path,
                         project_name=project.name,
                         priority=project.priority,
+                        task_category=category,
                     ))
+        return refs
+
+    def effective_sources(self) -> list[SourceRef]:
+        """Return configured sources plus existing fallback files for non_directory and no_project."""
+        taxonomy = self.get_taxonomy()
+        refs = list(self.all_sources())
+        configured_names_lower = {p.name.lower() for p in self.projects}
+
+        for project in self.projects:
+            if project.sources:
+                continue
+            category = project.effective_category(taxonomy)
+            if category == CATEGORY_NON_DIRECTORY:
+                path = self.non_dir_file_path(project.name)
+                if path.is_file():
+                    refs.append(SourceRef(
+                        type="local_files",
+                        source_id=str(path),
+                        project_name=project.name,
+                        priority=project.priority,
+                        task_category=CATEGORY_NON_DIRECTORY,
+                    ))
+            elif category == CATEGORY_NO_PROJECT:
+                path = self.no_project_file_path()
+                if path.is_file():
+                    refs.append(SourceRef(
+                        type="local_files",
+                        source_id=str(path),
+                        project_name=project.name,
+                        priority=project.priority,
+                        task_category=CATEGORY_NO_PROJECT,
+                    ))
+
+        seen_non_dir: set[str] = set()
+        for spec_name in taxonomy.non_dir_projects:
+            if spec_name.lower() in configured_names_lower:
+                continue
+            path = self.non_dir_file_path(spec_name)
+            if path.is_file():
+                seen_non_dir.add(str(path))
+                refs.append(SourceRef(
+                    type="local_files",
+                    source_id=str(path),
+                    project_name=spec_name,
+                    priority=None,
+                    task_category=CATEGORY_NON_DIRECTORY,
+                ))
+
+        non_dir_base = resolve_non_dir_base_dir(self.taxonomy.non_dir_dir)
+        if non_dir_base.is_dir():
+            for md_file in sorted(non_dir_base.glob("*.md")):
+                resolved_str = str(md_file.resolve())
+                if resolved_str in seen_non_dir:
+                    continue
+                proj_name = md_file.stem
+                if proj_name.lower() in configured_names_lower:
+                    continue
+                refs.append(SourceRef(
+                    type="local_files",
+                    source_id=resolved_str,
+                    project_name=proj_name,
+                    priority=None,
+                    task_category=CATEGORY_NON_DIRECTORY,
+                ))
+
+        sentinel = taxonomy.no_project.sentinel
+        if self.taxonomy.enable_no_project and sentinel.lower() not in configured_names_lower:
+            no_proj_path = self.no_project_file_path()
+            if no_proj_path.is_file():
+                refs.append(SourceRef(
+                    type="local_files",
+                    source_id=str(no_proj_path),
+                    project_name=sentinel,
+                    priority=None,
+                    task_category=CATEGORY_NO_PROJECT,
+                ))
+
         return refs
 
     def find_project(self, token: str) -> Optional[ProjectConfig]:
@@ -540,43 +692,189 @@ class ChronixConfig(BaseModel):
                 return project
         return None
 
-    def resolve_source(self, token: str) -> Optional[SourceRef]:
-        """Resolve a token (project name) to a SourceRef for that project.
-
-        A project can have two sources (one google_docs, one local_files);
-        when both are present, google_docs is preferred as the single
-        SourceRef returned here, since callers using this method want one
-        canonical source to act on (e.g. a document-specific command like
-        `tabs`) rather than every source. Callers that need every source for
-        a project (e.g. sync) should use all_sources() filtered by
-        project_name instead.
-        """
-        project = self.find_project(token)
-        if project is None:
-            return None
-        for preferred_type in ("google_docs", "local_files"):
-            for source in project.sources:
-                if source.type == preferred_type:
-                    if source.type == "google_docs":
-                        return SourceRef(
-                            type=source.type,
-                            source_id=source.document_id,
-                            project_name=project.name,
-                            priority=project.priority,
-                            root_tab_id=source.root_tab_id,
-                            project_tab=source.project_tab,
-                        )
-                    return SourceRef(
-                        type=source.type,
-                        source_id=source.file_path,
-                        project_name=project.name,
-                        priority=project.priority,
-                    )
+    def _find_project_case_insensitive(self, token: str) -> Optional[ProjectConfig]:
+        needle = token.strip().lower()
+        for project in self.projects:
+            if project.name.lower() == needle:
+                return project
         return None
 
-    def sources_for_project(self, project_name: str) -> list[SourceRef]:
+    def resolve_project_name(
+        self,
+        token: Optional[str],
+        *,
+        task_category: Optional[str] = None,
+    ) -> Optional[str]:
+        """Resolve a project token (including non_dir_projects and no_project aliases) to its canonical name."""
+        taxonomy = self.get_taxonomy()
+        explicit_cat = validate_task_category(task_category)
+
+        if token is not None:
+            exact = self.find_project(token)
+            if exact is not None:
+                return exact.name
+
+        if taxonomy.is_no_project(token):
+            configured = self._find_project_case_insensitive(taxonomy.no_project.sentinel)
+            if configured is not None:
+                return configured.name
+            if self.taxonomy.enable_no_project:
+                return taxonomy.no_project.sentinel
+            return None
+
+        assert token is not None
+        non_dir = taxonomy.find_non_dir_project(token)
+        if non_dir is not None:
+            configured = self._find_project_case_insensitive(non_dir.name)
+            return configured.name if configured is not None else non_dir.name
+
+        if explicit_cat == CATEGORY_NON_DIRECTORY:
+            clean = token.strip()
+            return clean or None
+
+        return None
+
+    def resolve_source(
+        self,
+        token: Optional[str],
+        *,
+        allow_fallback: bool = True,
+        task_category: Optional[str] = None,
+    ) -> Optional[SourceRef]:
+        """Resolve a token (project name, non_dir project, or no_project alias) to a SourceRef.
+
+        A configured project can have two sources (one google_docs, one
+        local_files); when both are present, google_docs is preferred. For
+        unconfigured non-directory projects (from registry.yaml) and
+        no_project aliases, falls back to a canonical local markdown file
+        when ``allow_fallback`` is True.
+        """
+        taxonomy = self.get_taxonomy()
+        explicit_cat = validate_task_category(task_category)
+
+        project = self.find_project(token) if token is not None else None
+        if project is not None:
+            category = explicit_cat or project.effective_category(taxonomy)
+            for preferred_type in ("google_docs", "local_files"):
+                for source in project.sources:
+                    if source.type == preferred_type:
+                        if source.type == "google_docs":
+                            return SourceRef(
+                                type=source.type,
+                                source_id=source.document_id,
+                                project_name=project.name,
+                                priority=project.priority,
+                                root_tab_id=source.root_tab_id,
+                                project_tab=source.project_tab,
+                                task_category=category,
+                            )
+                        return SourceRef(
+                            type=source.type,
+                            source_id=source.file_path,
+                            project_name=project.name,
+                            priority=project.priority,
+                            task_category=category,
+                        )
+            if allow_fallback:
+                if category == CATEGORY_NON_DIRECTORY:
+                    return SourceRef(
+                        type="local_files",
+                        source_id=str(self.non_dir_file_path(project.name)),
+                        project_name=project.name,
+                        priority=project.priority,
+                        task_category=CATEGORY_NON_DIRECTORY,
+                    )
+                if category == CATEGORY_NO_PROJECT:
+                    return SourceRef(
+                        type="local_files",
+                        source_id=str(self.no_project_file_path()),
+                        project_name=project.name,
+                        priority=project.priority,
+                        task_category=CATEGORY_NO_PROJECT,
+                    )
+            return None
+
+        if not allow_fallback:
+            return None
+
+        if taxonomy.is_no_project(token):
+            sentinel = taxonomy.no_project.sentinel
+            configured = self._find_project_case_insensitive(sentinel)
+            if configured is not None and configured.name != token:
+                return self.resolve_source(
+                    configured.name,
+                    allow_fallback=True,
+                    task_category=CATEGORY_NO_PROJECT,
+                )
+            if not self.taxonomy.enable_no_project:
+                return None
+            return SourceRef(
+                type="local_files",
+                source_id=str(self.no_project_file_path()),
+                project_name=sentinel,
+                priority=None,
+                task_category=CATEGORY_NO_PROJECT,
+            )
+
+        assert token is not None
+        non_dir = taxonomy.find_non_dir_project(token)
+        if non_dir is not None:
+            configured = self._find_project_case_insensitive(non_dir.name)
+            if configured is not None:
+                return self.resolve_source(
+                    configured.name,
+                    allow_fallback=True,
+                    task_category=CATEGORY_NON_DIRECTORY,
+                )
+            return SourceRef(
+                type="local_files",
+                source_id=str(self.non_dir_file_path(non_dir.name)),
+                project_name=non_dir.name,
+                priority=None,
+                task_category=CATEGORY_NON_DIRECTORY,
+            )
+
+        if explicit_cat == CATEGORY_NON_DIRECTORY:
+            clean = token.strip()
+            if clean:
+                return SourceRef(
+                    type="local_files",
+                    source_id=str(self.non_dir_file_path(clean)),
+                    project_name=clean,
+                    priority=None,
+                    task_category=CATEGORY_NON_DIRECTORY,
+                )
+
+        return None
+
+    def sources_for_project(
+        self,
+        project_name: str,
+        *,
+        include_fallback: bool = True,
+    ) -> list[SourceRef]:
         """Every SourceRef belonging to a single project, by its canonical name."""
-        return [s for s in self.all_sources() if s.project_name == project_name]
+        configured = [s for s in self.all_sources() if s.project_name == project_name]
+        if configured:
+            return configured
+        if include_fallback:
+            fallback = self.resolve_source(project_name, allow_fallback=True)
+            if fallback is not None:
+                return [fallback]
+        return []
+
+    def ensure_source_file(self, source: SourceRef) -> None:
+        """Initialize the backing local markdown file for non_directory or no_project sources."""
+        if source.type != "local_files":
+            return
+        path = Path(source.source_id)
+        if path.is_file() and path.stat().st_size > 0:
+            return
+        if source.task_category == CATEGORY_NO_PROJECT:
+            ensure_local_task_file(path, "No Project")
+        elif source.task_category == CATEGORY_NON_DIRECTORY:
+            spec = self.get_taxonomy().find_non_dir_project(source.project_name)
+            ensure_local_task_file(path, spec.label if spec is not None else source.project_name)
 
     @classmethod
     def from_toml(cls, path: Path) -> "ChronixConfig":
@@ -607,6 +905,9 @@ class ChronixConfig(BaseModel):
     @classmethod
     def get_default_path(cls) -> Path:
         """Get the default configuration file path."""
+        override = os.environ.get(CONFIG_PATH_ENV_VAR, "").strip()
+        if override:
+            return Path(override).expanduser()
         return Path.home() / ".config" / "chronix" / "config.toml"
     
     @classmethod

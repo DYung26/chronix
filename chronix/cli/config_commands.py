@@ -199,11 +199,11 @@ def config_validate_command(args: list[str]) -> int:
 
 
 def config_add_project_command(args: list[str]) -> int:
-    """Add a project to config.toml. Usage: config add-project <name> [--doc <id>] [--tab <root_tab_id>] [--project-tab <name>] [--file <path>] [--create-doc | --create-tab]"""
+    """Add a project to config.toml. Usage: config add-project <name> [--category <directory|non_directory|no_project>] [--doc <id>] [--tab <root_tab_id>] [--project-tab <name>] [--file <path>] [--create-doc | --create-tab]"""
     if not args or args[0].startswith("-"):
         print_error(
-            "Usage: config add-project <name> [--doc <id>] [--tab <root_tab_id>] "
-            "[--project-tab <name>] [--file <path>] [--create-doc | --create-tab]"
+            "Usage: config add-project <name> [--category <directory|non_directory|no_project>] "
+            "[--doc <id>] [--tab <root_tab_id>] [--project-tab <name>] [--file <path>] [--create-doc | --create-tab]"
         )
         return 1
 
@@ -212,6 +212,7 @@ def config_add_project_command(args: list[str]) -> int:
     tab_id = None
     project_tab = None
     file_path = None
+    category_raw = None
     create_doc = False
     create_tab = False
     i = 1
@@ -223,7 +224,7 @@ def config_add_project_command(args: list[str]) -> int:
         elif flag == "--create-tab":
             create_tab = True
             i += 1
-        elif flag in ("--doc", "--document-id", "--tab", "--project-tab", "--file") and i + 1 < len(args):
+        elif flag in ("--doc", "--document-id", "--tab", "--project-tab", "--file", "--category", "--task-category") and i + 1 < len(args):
             val = args[i + 1]
             if flag in ("--doc", "--document-id"):
                 doc_id = val
@@ -233,6 +234,8 @@ def config_add_project_command(args: list[str]) -> int:
                 project_tab = val
             elif flag == "--file":
                 file_path = val
+            elif flag in ("--category", "--task-category"):
+                category_raw = val
             i += 2
         else:
             print_error(f"Unknown or incomplete flag: {flag}")
@@ -282,13 +285,21 @@ def config_add_project_command(args: list[str]) -> int:
         return 1
 
     try:
+        from chronix.core.taxonomy import CATEGORY_NON_DIRECTORY, CATEGORY_NO_PROJECT, validate_task_category
+
+        explicit_category = validate_task_category(category_raw)
         config = ChronixConfig.from_toml(config_path)
         if any(p.name == name for p in config.projects):
             print_error(f"Project '{name}' already exists in {config_path}")
             return 1
 
+        effective_category = explicit_category or config.get_taxonomy().classify(name)
         if file_path:
             source = LocalFileSourceConfig(file_path=file_path)
+        elif not doc_id and effective_category == CATEGORY_NO_PROJECT:
+            source = LocalFileSourceConfig(file_path=str(config.no_project_file_path()))
+        elif not doc_id and not config.google_docs.default_project_document_id and effective_category == CATEGORY_NON_DIRECTORY:
+            source = LocalFileSourceConfig(file_path=str(config.non_dir_file_path(name)))
         else:
             effective_doc = doc_id or config.google_docs.default_project_document_id
             if not effective_doc:
@@ -303,9 +314,9 @@ def config_add_project_command(args: list[str]) -> int:
                 project_tab=effective_project_tab,
             )
 
-        config.projects.append(ProjectConfig(name=name, sources=[source]))
+        config.projects.append(ProjectConfig(name=name, category=explicit_category, sources=[source]))
         config.to_toml(config_path)
-        print_success(f"Added project '{name}' to {config_path}")
+        print_success(f"Added project '{name}' ({effective_category}) to {config_path}")
         return 0
     except Exception as e:
         print_error(f"Failed to add project '{name}': {e}")

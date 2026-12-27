@@ -14,6 +14,7 @@ from chronix.cli.commands import _context, _configured_tz
 from chronix.cli.sync_helpers import _sync_single_source_with_retries
 from chronix.core.aggregation import TaskAggregator
 from chronix.core.deadline_backfill import compute_backlog_deadlines
+from chronix.core.taxonomy import validate_task_category
 from chronix.mcp.errors import command_error, not_found_error, validation_error
 from chronix.mcp.serializers import (
     serialize_aggregated_task,
@@ -23,15 +24,35 @@ from chronix.mcp.serializers import (
 )
 
 
+def _resolve_project_name(config, token: Optional[str]) -> Optional[str]:
+    if token is not None and hasattr(config, "find_project"):
+        project_config = config.find_project(token)
+        if project_config is not None:
+            return project_config.name
+    if hasattr(config, "resolve_project_name"):
+        resolved = config.resolve_project_name(token)
+        if isinstance(resolved, str):
+            return resolved
+    return None
+
+
+def _all_effective_sources(config):
+    if hasattr(config, "effective_sources"):
+        return config.effective_sources()
+    return config.all_sources()
+
+
 def sync(project_tokens: Optional[list[str]] = None) -> dict[str, Any]:
     """Fetch and parse configured projects, refreshing the server's in-memory task state.
 
-    With no arguments, syncs every project configured in config.toml and
-    replaces the current context entirely. With `project_tokens` (project
-    names), syncs only those projects and merges the result into the
-    existing context, leaving other already-synced projects untouched. A
-    project with two sources (Google Docs and a local file) has both fetched
-    together, so aggregation can merge/dedupe them correctly.
+    With no arguments, syncs every project configured in config.toml (plus any
+    existing local fallback files for non_directory projects and no_project)
+    and replaces the current context entirely. With `project_tokens` (project
+    names, non_dir projects, or no_project aliases), syncs only those projects
+    and merges the result into the existing context, leaving other
+    already-synced projects untouched. A project with two sources (Google Docs
+    and a local file) has both fetched together, so aggregation can
+    merge/dedupe them correctly.
 
     Persistent MCP clients normally keep this context warm. Clients that
     create a fresh server/session per tool call are supported too: read tools
@@ -45,24 +66,35 @@ def sync(project_tokens: Optional[list[str]] = None) -> dict[str, Any]:
     except Exception as e:
         return command_error(f"Failed to load configuration: {e}")
 
-    if not config.projects:
-        return validation_error("No projects configured in config.toml.")
-
     if project_tokens:
-        unknown = [t for t in project_tokens if config.find_project(t) is None]
+        unknown = [t for t in project_tokens if _resolve_project_name(config, t) is None]
         if unknown:
             return validation_error(f"Unknown project token(s): {', '.join(unknown)}")
         seen: set[str] = set()
         project_names: list[str] = []
         for token in project_tokens:
-            resolved = config.find_project(token).name
+            resolved = _resolve_project_name(config, token)
+            assert resolved is not None
             if resolved not in seen:
                 seen.add(resolved)
                 project_names.append(resolved)
+        sources_to_sync = []
+        for name in project_names:
+            proj_sources = config.sources_for_project(name)
+            for src in proj_sources:
+                if hasattr(config, "ensure_source_file"):
+                    config.ensure_source_file(src)
+            sources_to_sync.extend(proj_sources)
     else:
-        project_names = [p.name for p in config.projects]
-
-    sources_to_sync = [s for s in config.all_sources() if s.project_name in project_names]
+        sources_to_sync = _all_effective_sources(config)
+        if not config.projects and not sources_to_sync:
+            return validation_error("No projects configured in config.toml.")
+        seen_names: set[str] = set()
+        project_names = []
+        for src in sources_to_sync:
+            if src.project_name not in seen_names:
+                seen_names.add(src.project_name)
+                project_names.append(src.project_name)
 
     needs_google_auth = any(s.type == "google_docs" for s in sources_to_sync)
     if needs_google_auth:
@@ -131,19 +163,22 @@ def _ensure_context(
     from chronix.config import ChronixConfig
 
     config = _context.config or ChronixConfig.load_or_default()
-    configured_names = {p.name for p in config.projects}
+    effective_sources = _all_effective_sources(config)
+    configured_names = {p.name for p in config.projects} | {s.project_name for s in effective_sources}
     loaded_names = {p.project_context.project_id for p in _context.projects}
 
     if require_all:
-        if configured_names.issubset(loaded_names):
+        if configured_names and configured_names.issubset(loaded_names):
+            return None
+        if not configured_names and loaded_names:
             return None
         result = sync()
     elif project_tokens:
         resolved_names = []
         for token in project_tokens:
-            project_config = config.find_project(token)
-            if project_config is not None:
-                resolved_names.append(project_config.name)
+            resolved = _resolve_project_name(config, token)
+            if resolved is not None:
+                resolved_names.append(resolved)
         if resolved_names and set(resolved_names).issubset(loaded_names):
             return None
         result = sync(resolved_names or project_tokens)
@@ -318,29 +353,53 @@ def projects() -> dict[str, Any]:
         return command_error(f"Failed to load configuration: {e}")
 
     synced_project_ids = {p.project_context.project_id for p in _context.projects}
+    taxonomy = config.get_taxonomy()
 
     ranked = sorted(
         config.projects,
         key=lambda p: p.priority if p.priority is not None else float("inf"),
     )
 
-    return {
-        "ok": True,
-        "projects": [
+    configured_names = {p.name for p in ranked}
+    entries = [
+        {
+            "name": project.name,
+            "task_category": project.effective_category(taxonomy),
+            "priority": project.priority,
+            "synced": project.name in synced_project_ids,
+            "sources": [
+                {
+                    "type": source.type,
+                    "source_id": source.document_id if source.type == "google_docs" else source.file_path,
+                }
+                for source in project.sources
+            ],
+        }
+        for project in ranked
+    ]
+
+    for source in config.effective_sources():
+        if source.project_name in configured_names:
+            continue
+        configured_names.add(source.project_name)
+        entries.append(
             {
-                "name": project.name,
-                "priority": project.priority,
-                "synced": project.name in synced_project_ids,
+                "name": source.project_name,
+                "task_category": source.task_category,
+                "priority": source.priority,
+                "synced": source.project_name in synced_project_ids,
                 "sources": [
                     {
                         "type": source.type,
-                        "source_id": source.document_id if source.type == "google_docs" else source.file_path,
+                        "source_id": source.source_id,
                     }
-                    for source in project.sources
                 ],
             }
-            for project in ranked
-        ],
+        )
+
+    return {
+        "ok": True,
+        "projects": entries,
     }
 
 
@@ -370,19 +429,19 @@ def project(
     from chronix.config import ChronixConfig
 
     config = _context.config or ChronixConfig.load_or_default()
-    project_config = config.find_project(project_token)
-    if project_config is None:
+    resolved_name = _resolve_project_name(config, project_token)
+    if resolved_name is None:
         return not_found_error("project", project_token)
 
     project_todos = [
-        p for p in _context.projects if p.project_context.project_id == project_config.name
+        p for p in _context.projects if p.project_context.project_id == resolved_name
     ]
     if not project_todos:
-        context_error = _ensure_context([project_config.name])
+        context_error = _ensure_context([resolved_name])
         if context_error is not None:
             return context_error
         project_todos = [
-            p for p in _context.projects if p.project_context.project_id == project_config.name
+            p for p in _context.projects if p.project_context.project_id == resolved_name
         ]
     if not project_todos:
         return validation_error(f"Project '{project_token}' could not be loaded. Call sync with this project first.")
@@ -530,10 +589,9 @@ def deadlines_preview(
 
     project_name = None
     if project_token is not None:
-        project_config = config.find_project(project_token)
-        if project_config is None:
+        project_name = _resolve_project_name(config, project_token)
+        if project_name is None:
             return not_found_error("project", project_token)
-        project_name = project_config.name
 
     aggregator = TaskAggregator()
     aggregated_tasks = aggregator.aggregate(_context.projects)

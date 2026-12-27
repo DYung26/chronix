@@ -767,19 +767,21 @@ def print_projects_table(rows: list[dict]) -> None:
     table = Table(box=box.SIMPLE_HEAVY, border_style="#4c515d", header_style="muted", padding=(0, 1))
     table.add_column("Pri", justify="center", no_wrap=True)
     table.add_column("Project", style="ink.bold")
+    table.add_column("Category", style="secondary", no_wrap=True)
     table.add_column("State", no_wrap=True)
     table.add_column("Tasks", justify="right", no_wrap=True)
     table.add_column("Sources", style="muted")
 
     for r in rows:
         pri = f"[primary.bold]P{r['priority']}[/primary.bold]" if r["priority"] is not None else "[subtle]—[/subtle]"
+        category = r.get("task_category") or "directory"
         state = "[ok]● synced[/ok]" if r["synced"] else "[subtle]○ pending[/subtle]"
         counts = f"[ink]{r['open']}[/ink][muted]/{r['total']}[/muted]" if r["synced"] else "[subtle]—[/subtle]"
         sources_str = ", ".join(
             f"[secondary]{'local' if s['type'] == 'local_files' else 'gdoc'}[/secondary]: {escape(s['short_id'])}"
             for s in r["sources"]
         )
-        table.add_row(pri, escape(r["name"]), state, counts, sources_str)
+        table.add_row(pri, escape(r["name"]), escape(category), state, counts, sources_str)
 
     console.print(table)
     console.print("[muted]Tip: [primary]sync <project>[/primary] to refresh a single project · [primary]project <name>[/primary] to inspect tasks.[/muted]")

@@ -6,6 +6,12 @@ from datetime import datetime, timedelta, timezone
 
 from chronix.core.models import Task
 from chronix.core.dependencies import resolve_task_dependencies, DependencyError
+from chronix.core.taxonomy import (
+    CATEGORY_DIRECTORY,
+    TaskCategory,
+    classify_project,
+    validate_task_category,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +76,7 @@ class ProjectContext:
     # higher priority; None = unranked). Propagated to each Task at
     # aggregation time -- see TaskAggregator._enrich_task_with_project.
     priority: Optional[int] = None
+    task_category: TaskCategory = CATEGORY_DIRECTORY
 
     def __hash__(self):
         return hash(self.project_id)
@@ -187,13 +194,20 @@ class ProjectTodoList:
         source: str = "google_docs",
         document_id: Optional[str] = None,
         priority: Optional[int] = None,
+        task_category: Optional[TaskCategory] = None,
     ):
+        resolved_id = project_id or self._normalize_project_name(project_name)
+        resolved_category = (
+            validate_task_category(task_category)
+            or classify_project(project_id or project_name)
+        )
         self.project_context = ProjectContext(
-            project_id=project_id or self._normalize_project_name(project_name),
+            project_id=resolved_id,
             project_name=project_name,
             source=source,
             document_id=document_id,
             priority=priority,
+            task_category=resolved_category,
         )
         self.tasks = tasks
 
@@ -299,6 +313,9 @@ class TaskAggregator:
         """Enrich task with project information if not already set."""
         if not task.project:
             task.project = project_context.project_name
+
+        if task.task_category is None:
+            task.task_category = project_context.task_category
 
         if task.priority is None:
             task.priority = project_context.priority
@@ -494,6 +511,7 @@ def create_project_todo(
     source: str = "google_docs",
     document_id: Optional[str] = None,
     priority: Optional[int] = None,
+    task_category: Optional[TaskCategory] = None,
 ) -> ProjectTodoList:
     """Create a ProjectTodoList with explicit project identity."""
     return ProjectTodoList(
@@ -503,4 +521,5 @@ def create_project_todo(
         source=source,
         document_id=document_id,
         priority=priority,
+        task_category=task_category,
     )

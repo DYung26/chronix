@@ -13,6 +13,7 @@ from typing import Any, Optional
 
 from chronix.core.aggregation import AggregatedTask, ProjectContext
 from chronix.core.models import DaySchedule, ScheduledTask, Task, TimeBlock
+from chronix.core.taxonomy import TaskCategory, classify_project
 
 
 def _duration_str(duration: timedelta) -> str:
@@ -20,12 +21,19 @@ def _duration_str(duration: timedelta) -> str:
     return serialize_duration(duration)
 
 
-def serialize_task(task: Task, project_label: Optional[str] = None) -> dict[str, Any]:
+def serialize_task(
+    task: Task,
+    project_label: Optional[str] = None,
+    task_category: Optional[TaskCategory] = None,
+) -> dict[str, Any]:
+    effective_project = project_label or task.project
+    effective_category = task_category or task.task_category or classify_project(effective_project)
     return {
         "id": task.id,
         "title": task.title,
         "description": task.description,
-        "project": project_label or task.project,
+        "project": effective_project,
+        "task_category": effective_category,
         "section": task.section,
         "document_title": task.document_title,
         "duration": _duration_str(task.estimated_duration),
@@ -50,7 +58,11 @@ def serialize_task(task: Task, project_label: Optional[str] = None) -> dict[str,
 
 
 def serialize_aggregated_task(agg_task: AggregatedTask) -> dict[str, Any]:
-    return serialize_task(agg_task.task, project_label=agg_task.project_context.document_label())
+    return serialize_task(
+        agg_task.task,
+        project_label=agg_task.project_context.document_label(),
+        task_category=agg_task.project_context.task_category,
+    )
 
 
 def serialize_time_block(block: TimeBlock) -> dict[str, Any]:
@@ -95,6 +107,7 @@ def serialize_project_context(project: ProjectContext) -> dict[str, Any]:
     return {
         "project_id": project.project_id,
         "project_name": project.project_name,
+        "task_category": project.task_category,
         "document_id": project.document_id,
         "priority": project.priority,
         "label": project.document_label(),

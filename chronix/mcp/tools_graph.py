@@ -30,6 +30,7 @@ def _configured_providers():
 def graph_add_node(
     title: str,
     project: str = "",
+    task_category: Optional[str] = None,
     parent_id: Optional[str] = None,
     discovered_from: Optional[str] = None,
     depends_on: Optional[list[str]] = None,
@@ -54,16 +55,19 @@ def graph_add_node(
     """Create a node in the progressive subtask graph and record its v1 revision.
 
     Supports recursive nesting via `parent_id`, mid-flight discovery tracking
-    via `discovered_from`, DAG prerequisites via `depends_on`, and structured
-    delegation metadata (`delegation_mode`, `orchestration_provider`,
-    `orchestration_id`, `assigned_agent`). Subtasks do not require actor/delegation
-    at creation time unless created directly with `status="done"`.
+    via `discovered_from`, DAG prerequisites via `depends_on`, explicit
+    `task_category` (`directory`, `non_directory`, or `no_project`; auto-resolved
+    from registry.yaml when omitted), and structured delegation metadata
+    (`delegation_mode`, `orchestration_provider`, `orchestration_id`,
+    `assigned_agent`). Subtasks do not require actor/delegation at creation time
+    unless created directly with `status="done"`.
     """
     store = TaskGraphStore(providers=_configured_providers())
     try:
         node = store.create_node(
             title,
             project=project,
+            task_category=task_category,
             parent_id=parent_id,
             discovered_from=discovered_from,
             depends_on=depends_on,
@@ -115,6 +119,7 @@ def graph_update_node(
     identity_match_score: Optional[float] = None,
     identity_verified_at: Optional[str] = None,
     project: Optional[str] = None,
+    task_category: Optional[str] = None,
     root_task_id: Optional[str] = None,
     reason: str = "",
     actor: str = "agent",
@@ -161,6 +166,8 @@ def graph_update_node(
         kwargs["identity_match_score"] = identity_match_score
     if project is not None:
         kwargs["project"] = project
+    if task_category is not None:
+        kwargs["task_category"] = None if task_category == "" else task_category
     if root_task_id is not None:
         kwargs["root_task_id"] = None if root_task_id == "" else root_task_id
 
@@ -180,6 +187,7 @@ def graph_update_node(
 def graph_show(
     root_id: Optional[str] = None,
     project: Optional[str] = None,
+    task_category: Optional[str] = None,
     format: str = "tree",
 ) -> dict[str, Any]:
     """Inspect the task graph with recursive progress rollups.
@@ -195,7 +203,7 @@ def graph_show(
 
     store = TaskGraphStore()
     try:
-        graph = store.get_graph(project=project, root_id=root_id)
+        graph = store.get_graph(project=project, root_id=root_id, task_category=task_category)
         result: dict[str, Any] = {
             "ok": True,
             "nodes": graph["nodes"],
@@ -203,12 +211,18 @@ def graph_show(
             "summary": graph["summary"],
         }
         if format == "tree":
-            result["tree"] = store.render_tree_text(root_id=root_id, project=project)
+            result["tree"] = store.render_tree_text(
+                root_id=root_id, project=project, task_category=task_category
+            )
         elif format == "mermaid":
-            result["mermaid"] = store.export_mermaid(root_id=root_id, project=project)
+            result["mermaid"] = store.export_mermaid(
+                root_id=root_id, project=project, task_category=task_category
+            )
         return result
     except NodeNotFoundError:
         return not_found_error("node", root_id or "")
+    except InvalidValueError as e:
+        return validation_error(str(e), field="task_category")
     except GraphError as e:
         return command_error(str(e))
 
@@ -228,12 +242,17 @@ def graph_history(node_id: str) -> dict[str, Any]:
         return command_error(str(e))
 
 
-def graph_ready(project: Optional[str] = None) -> dict[str, Any]:
+def graph_ready(
+    project: Optional[str] = None,
+    task_category: Optional[str] = None,
+) -> dict[str, Any]:
     """List pending graph nodes whose dependencies are all done (unblocked work)."""
     store = TaskGraphStore()
     try:
-        nodes = store.get_ready_nodes(project=project)
+        nodes = store.get_ready_nodes(project=project, task_category=task_category)
         return {"ok": True, "count": len(nodes), "nodes": nodes}
+    except InvalidValueError as e:
+        return validation_error(str(e), field="task_category")
     except GraphError as e:
         return command_error(str(e))
 

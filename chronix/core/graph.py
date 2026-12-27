@@ -26,6 +26,16 @@ from chronix.core.delegation import (
     validate_subtask_done_actor,
 )
 from chronix.core.metadata import normalize_pr_url
+from chronix.core.taxonomy import (
+    CATEGORY_DIRECTORY,
+    CATEGORY_NO_PROJECT,
+    CATEGORY_NON_DIRECTORY,
+    ProjectTaxonomy,
+    VALID_TASK_CATEGORIES,
+    classify_project,
+    load_taxonomy,
+    validate_task_category,
+)
 
 DEFAULT_GRAPH_DB_PATH = Path.home() / ".local" / "share" / "chronix" / "task_graph.db"
 GRAPH_DB_ENV_VAR = "CHRONIX_GRAPH_DB"
@@ -64,6 +74,7 @@ TRACKED_FIELDS = (
     "identity_match_score",
     "identity_verified_at",
     "project",
+    "task_category",
     "root_task_id",
 )
 
@@ -127,15 +138,20 @@ class TaskGraphStore:
         db_path: Optional[str | Path] = None,
         *,
         providers: Optional[Iterable[Any]] = None,
+        registry_path: Optional[str | Path] = None,
     ) -> None:
         resolved = resolve_graph_db_path(db_path)
         self.db_path = resolved
         self._providers = tuple(providers) if providers is not None else None
+        self._registry_path = registry_path
         self._memory_conn: Optional[sqlite3.Connection] = None
         if resolved != ":memory:":
             assert isinstance(resolved, Path)
             resolved.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+
+    def _taxonomy(self) -> ProjectTaxonomy:
+        return load_taxonomy(self._registry_path)
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -186,6 +202,7 @@ class TaskGraphStore:
                 CREATE TABLE IF NOT EXISTS nodes (
                     id TEXT PRIMARY KEY,
                     project TEXT NOT NULL DEFAULT '',
+                    task_category TEXT NOT NULL DEFAULT 'directory',
                     root_task_id TEXT,
                     parent_id TEXT REFERENCES nodes(id) ON DELETE SET NULL,
                     discovered_from TEXT REFERENCES nodes(id) ON DELETE SET NULL,
@@ -250,6 +267,10 @@ class TaskGraphStore:
             cols = {row["name"] for row in conn.execute("PRAGMA table_info(nodes)").fetchall()}
             if "raw_prompt" not in cols:
                 conn.execute("ALTER TABLE nodes ADD COLUMN raw_prompt TEXT NOT NULL DEFAULT ''")
+            if "task_category" not in cols:
+                conn.execute(
+                    "ALTER TABLE nodes ADD COLUMN task_category TEXT NOT NULL DEFAULT 'directory'"
+                )
             for col_name in (
                 "delegation_mode",
                 "orchestration_provider",
@@ -267,6 +288,9 @@ class TaskGraphStore:
             if "identity_match_score" not in cols:
                 conn.execute("ALTER TABLE nodes ADD COLUMN identity_match_score REAL")
             conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_nodes_task_category ON nodes(task_category)"
+            )
+            conn.execute(
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_pr_url_unique
                 ON nodes(LOWER(pr_url))
@@ -274,8 +298,35 @@ class TaskGraphStore:
                 """
             )
             self._run_legacy_assignee_migration_once(conn)
+            self._run_task_category_backfill_once(conn)
 
     LEGACY_ASSIGNEE_MIGRATION_NAME = "migrate_legacy_assignees_v1"
+    TASK_CATEGORY_MIGRATION_NAME = "backfill_task_category_v1"
+
+    def _run_task_category_backfill_once(self, conn: sqlite3.Connection) -> int:
+        """Backfill task_category for pre-upgrade nodes at most once per database."""
+        already_applied = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE name = ?",
+            (self.TASK_CATEGORY_MIGRATION_NAME,),
+        ).fetchone()
+        if already_applied is not None:
+            return 0
+        taxonomy = self._taxonomy()
+        rows = conn.execute("SELECT id, project, task_category FROM nodes").fetchall()
+        updated = 0
+        for row in rows:
+            resolved = taxonomy.classify(row["project"])
+            if row["task_category"] != resolved:
+                conn.execute(
+                    "UPDATE nodes SET task_category = ? WHERE id = ?",
+                    (resolved, row["id"]),
+                )
+                updated += 1
+        conn.execute(
+            "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)",
+            (self.TASK_CATEGORY_MIGRATION_NAME, _utc_now_iso()),
+        )
+        return updated
 
     def _run_legacy_assignee_migration_once(self, conn: sqlite3.Connection) -> int:
         """Run the legacy assignee backfill at most once per database.
@@ -519,6 +570,11 @@ class TaskGraphStore:
         return {
             "id": row["id"],
             "project": row["project"],
+            "task_category": (
+                row["task_category"]
+                if "task_category" in keys and row["task_category"]
+                else classify_project(row["project"])
+            ),
             "root_task_id": row["root_task_id"],
             "parent_id": row["parent_id"],
             "discovered_from": row["discovered_from"],
@@ -831,6 +887,7 @@ class TaskGraphStore:
         title: str,
         *,
         project: str = "",
+        task_category: Optional[str] = None,
         parent_id: Optional[str] = None,
         discovered_from: Optional[str] = None,
         depends_on: Optional[list[str]] = None,
@@ -860,6 +917,11 @@ class TaskGraphStore:
         if not clean_title:
             raise InvalidValueError("Node title must not be empty.")
         self._validate_status(status)
+
+        try:
+            explicit_category = validate_task_category(task_category)
+        except ValueError as exc:
+            raise InvalidValueError(str(exc)) from exc
 
         effective_providers = providers if providers is not None else self._providers
         try:
@@ -930,9 +992,25 @@ class TaskGraphStore:
             for dep_id in deps:
                 self._fetch_node_or_raise(conn, dep_id)
 
-            effective_project = project.strip() if project else ""
-            if not effective_project and parent_node is not None:
+            taxonomy = self._taxonomy()
+            raw_project = project.strip() if project else ""
+            if raw_project:
+                effective_project = (
+                    taxonomy.no_project.sentinel
+                    if taxonomy.is_no_project(raw_project)
+                    else raw_project
+                )
+            elif parent_node is not None and explicit_category != CATEGORY_NO_PROJECT:
                 effective_project = parent_node["project"]
+            else:
+                effective_project = ""
+
+            if explicit_category is not None:
+                effective_category = explicit_category
+            elif not raw_project and parent_node is not None:
+                effective_category = parent_node["task_category"]
+            else:
+                effective_category = taxonomy.classify(effective_project)
 
             effective_root_task_id = root_task_id
             if effective_root_task_id is None and parent_node is not None:
@@ -955,17 +1033,18 @@ class TaskGraphStore:
                 conn.execute(
                     """
                     INSERT INTO nodes (
-                        id, project, root_task_id, parent_id, discovered_from,
+                        id, project, task_category, root_task_id, parent_id, discovered_from,
                         title, plan, raw_prompt, status, assignee,
                         delegation_mode, orchestration_provider, orchestration_id, assigned_agent,
                         pr_url, provider_id, provider_session_id, conversation_url,
                         identity_discovery_method, identity_match_score, identity_verified_at,
                         version, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                     """,
                     (
                         nid,
                         effective_project,
+                        effective_category,
                         effective_root_task_id,
                         parent_id,
                         discovered_from,
@@ -1058,6 +1137,7 @@ class TaskGraphStore:
         identity_match_score: float | None | _UnsetType = _UNSET,
         identity_verified_at: str | None | _UnsetType = _UNSET,
         project: str | _UnsetType = _UNSET,
+        task_category: Optional[str] | _UnsetType = _UNSET,
         root_task_id: Optional[str] | _UnsetType = _UNSET,
         reason: str = "",
         actor: str = "user",
@@ -1084,8 +1164,28 @@ class TaskGraphStore:
                 proposed["parent_id"] = parent_id
             if not isinstance(assignee, _UnsetType):
                 proposed["assignee"] = assignee
+            taxonomy = self._taxonomy()
             if not isinstance(project, _UnsetType):
-                proposed["project"] = project.strip() if project else ""
+                raw_proj = project.strip() if project else ""
+                proposed["project"] = (
+                    taxonomy.no_project.sentinel
+                    if raw_proj and taxonomy.is_no_project(raw_proj)
+                    else raw_proj
+                )
+            if not isinstance(task_category, _UnsetType):
+                if task_category is None or (isinstance(task_category, str) and not task_category.strip()):
+                    proposed["task_category"] = taxonomy.classify(
+                        proposed.get("project", current["project"])
+                    )
+                else:
+                    try:
+                        clean_cat = validate_task_category(task_category)
+                    except ValueError as exc:
+                        raise InvalidValueError(str(exc)) from exc
+                    assert clean_cat is not None
+                    proposed["task_category"] = clean_cat
+            elif "project" in proposed and proposed["project"] != current["project"]:
+                proposed["task_category"] = taxonomy.classify(proposed["project"])
             if not isinstance(root_task_id, _UnsetType):
                 proposed["root_task_id"] = root_task_id
             if not isinstance(pr_url, _UnsetType):
@@ -1261,6 +1361,7 @@ class TaskGraphStore:
                         identity_match_score = ?,
                         identity_verified_at = ?,
                         project = ?,
+                        task_category = ?,
                         root_task_id = ?,
                         version = ?,
                         updated_at = ?
@@ -1284,6 +1385,7 @@ class TaskGraphStore:
                         updated_values["identity_match_score"],
                         updated_values["identity_verified_at"],
                         updated_values["project"],
+                        updated_values["task_category"],
                         updated_values["root_task_id"],
                         next_version,
                         now,
@@ -1401,13 +1503,38 @@ class TaskGraphStore:
             f"{len(incomplete)} of {len(all_subtasks)} subtasks are not done yet ({preview})."
         )
 
+    @staticmethod
+    def _node_matches_project(
+        node: dict[str, Any],
+        project_filter: str,
+        taxonomy: ProjectTaxonomy,
+    ) -> bool:
+        if taxonomy.is_no_project(project_filter):
+            return node.get("task_category") == CATEGORY_NO_PROJECT or taxonomy.is_no_project(
+                node.get("project")
+            )
+        non_dir = taxonomy.find_non_dir_project(project_filter)
+        if non_dir is not None:
+            node_proj = (node.get("project") or "").strip().lower()
+            candidates = {non_dir.name.lower(), non_dir.label.lower(), project_filter.strip().lower()}
+            if non_dir.google_docs_tab:
+                candidates.add(non_dir.google_docs_tab.strip().lower())
+            return node_proj in candidates
+        return node.get("project") == project_filter
+
     def get_graph(
         self,
         *,
         project: Optional[str] = None,
         root_id: Optional[str] = None,
+        task_category: Optional[str] = None,
     ) -> dict[str, Any]:
         """Return nodes (with recursive progress rollups), edges, and summary counts."""
+        try:
+            clean_category = validate_task_category(task_category)
+        except ValueError as exc:
+            raise InvalidValueError(str(exc)) from exc
+
         with self._connect() as conn:
             all_nodes = [
                 self._row_to_node(row)
@@ -1418,6 +1545,7 @@ class TaskGraphStore:
                 for row in conn.execute("SELECT * FROM edges ORDER BY created_at ASC")
             ]
 
+        taxonomy = self._taxonomy()
         nodes_by_id = {n["id"]: n for n in all_nodes}
         children_by_parent: dict[Optional[str], list[str]] = {}
         for n in all_nodes:
@@ -1451,7 +1579,7 @@ class TaskGraphStore:
         for nid in nodes_by_id:
             _compute_rollup(nid, set())
 
-        # Determine selected node IDs based on root_id and project filters.
+        # Determine selected node IDs based on root_id, project, and task_category filters.
         selected_ids: set[str]
         if root_id is not None:
             if root_id not in nodes_by_id:
@@ -1469,7 +1597,16 @@ class TaskGraphStore:
 
         if project is not None and project != "":
             selected_ids = {
-                nid for nid in selected_ids if nodes_by_id[nid]["project"] == project
+                nid
+                for nid in selected_ids
+                if self._node_matches_project(nodes_by_id[nid], project, taxonomy)
+            }
+
+        if clean_category is not None:
+            selected_ids = {
+                nid
+                for nid in selected_ids
+                if nodes_by_id[nid]["task_category"] == clean_category
             }
 
         # Build dependency / blocking maps across the full graph so every node
@@ -1487,6 +1624,7 @@ class TaskGraphStore:
 
         enriched_nodes: list[dict[str, Any]] = []
         status_counts = {s: 0 for s in VALID_STATUSES}
+        category_counts = {c: 0 for c in VALID_TASK_CATEGORIES}
         ready_count = 0
         for n in all_nodes:
             if n["id"] not in selected_ids:
@@ -1516,6 +1654,8 @@ class TaskGraphStore:
             }
             enriched_nodes.append(enriched)
             status_counts[n["status"]] = status_counts.get(n["status"], 0) + 1
+            cat = n["task_category"]
+            category_counts[cat] = category_counts.get(cat, 0) + 1
 
         filtered_edges = [
             e
@@ -1529,6 +1669,7 @@ class TaskGraphStore:
         summary = {
             "total": total_nodes,
             **status_counts,
+            "by_category": category_counts,
             "ready": ready_count,
             "percent_complete": summary_pct,
         }
@@ -1539,8 +1680,18 @@ class TaskGraphStore:
             "summary": summary,
         }
 
-    def get_ready_nodes(self, *, project: Optional[str] = None) -> list[dict[str, Any]]:
+    def get_ready_nodes(
+        self,
+        *,
+        project: Optional[str] = None,
+        task_category: Optional[str] = None,
+    ) -> list[dict[str, Any]]:
         """Return pending nodes whose prerequisites are all done and not blocked."""
+        try:
+            clean_category = validate_task_category(task_category)
+        except ValueError as exc:
+            raise InvalidValueError(str(exc)) from exc
+
         with self._connect() as conn:
             all_nodes = [
                 self._row_to_node(row)
@@ -1551,6 +1702,7 @@ class TaskGraphStore:
                 for row in conn.execute("SELECT * FROM edges")
             ]
 
+        taxonomy = self._taxonomy()
         status_by_id = {n["id"]: n["status"] for n in all_nodes}
         prereqs_by_node: dict[str, set[str]] = {}
         for edge in all_edges:
@@ -1563,7 +1715,10 @@ class TaskGraphStore:
         for node in all_nodes:
             if node["status"] != "pending":
                 continue
-            if project is not None and project != "" and node["project"] != project:
+            if project is not None and project != "":
+                if not self._node_matches_project(node, project, taxonomy):
+                    continue
+            if clean_category is not None and node["task_category"] != clean_category:
                 continue
             prereqs = prereqs_by_node.get(node["id"], set())
             if all(status_by_id.get(pid) == "done" for pid in prereqs):
@@ -1585,9 +1740,10 @@ class TaskGraphStore:
         *,
         root_id: Optional[str] = None,
         project: Optional[str] = None,
+        task_category: Optional[str] = None,
     ) -> str:
         """Render an indented Unicode tree with status icons, progress, and version badges."""
-        graph = self.get_graph(project=project, root_id=root_id)
+        graph = self.get_graph(project=project, root_id=root_id, task_category=task_category)
         nodes = graph["nodes"]
         if not nodes:
             return "(empty graph)"
@@ -1605,6 +1761,12 @@ class TaskGraphStore:
             parts = [f"{icon} [{node['id']}]"]
             if node.get("project") and (parent_node is None or node["project"] != parent_node.get("project")):
                 parts.append(f"<{node['project']}>")
+            elif (
+                not node.get("project")
+                and node.get("task_category") == CATEGORY_NO_PROJECT
+                and parent_node is None
+            ):
+                parts.append("<no_project>")
             if node.get("root_task_id") and (
                 parent_node is None or node["root_task_id"] != parent_node.get("root_task_id")
             ):
@@ -1614,6 +1776,10 @@ class TaskGraphStore:
                 parts.append(f"({node['done_count']}/{node['total_count']})")
             if node["version"] > 1:
                 parts.append(f"v{node['version']}")
+            if node.get("task_category") in (CATEGORY_NON_DIRECTORY, CATEGORY_NO_PROJECT) and (
+                parent_node is None or node.get("task_category") != parent_node.get("task_category")
+            ):
+                parts.append(f"[{node['task_category']}]")
             badge = format_delegation_badge(
                 delegation_mode=node.get("delegation_mode"),
                 orchestration_provider=node.get("orchestration_provider"),
@@ -1661,9 +1827,10 @@ class TaskGraphStore:
         *,
         root_id: Optional[str] = None,
         project: Optional[str] = None,
+        task_category: Optional[str] = None,
     ) -> str:
         """Export the graph as a Mermaid `flowchart TD` diagram."""
-        graph = self.get_graph(project=project, root_id=root_id)
+        graph = self.get_graph(project=project, root_id=root_id, task_category=task_category)
         nodes = graph["nodes"]
         edges = graph["edges"]
         nodes_by_id = {n["id"]: n for n in nodes}

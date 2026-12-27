@@ -287,8 +287,13 @@ def make_handler(
             if path == "/api/graph":
                 project = qs.get("project", [None])[0] or None
                 root_id = qs.get("root_id", [None])[0] or None
+                task_category = qs.get("task_category", [None])[0] or qs.get("category", [None])[0] or None
                 try:
-                    graph = _get_graph_store().get_graph(project=project, root_id=root_id)
+                    graph = _get_graph_store().get_graph(
+                        project=project,
+                        root_id=root_id,
+                        task_category=task_category,
+                    )
                     self._send_json(
                         200,
                         {"ok": True, **graph},
@@ -310,8 +315,12 @@ def make_handler(
 
             if path == "/api/graph/ready":
                 project = qs.get("project", [None])[0] or None
+                task_category = qs.get("task_category", [None])[0] or qs.get("category", [None])[0] or None
                 try:
-                    ready = _get_graph_store().get_ready_nodes(project=project)
+                    ready = _get_graph_store().get_ready_nodes(
+                        project=project,
+                        task_category=task_category,
+                    )
                     self._send_json(
                         200,
                         {"ok": True, "count": len(ready), "nodes": ready},
@@ -389,6 +398,7 @@ def make_handler(
                 if path == "/api/v1/tasks":
                     res = service.list_tasks(
                         project=(qs.get("project") or [None])[0] or None,
+                        task_category=(qs.get("task_category") or qs.get("category") or [None])[0] or None,
                         status=(qs.get("status") or ["incomplete"])[0],
                         track=(qs.get("track") or [None])[0] or None,
                         mode=(qs.get("mode") or [None])[0] or None,
@@ -495,6 +505,7 @@ def make_handler(
                         node = _get_graph_store().create_node(
                             title,
                             project=body.get("project") or "",
+                            task_category=body.get("task_category") or None,
                             parent_id=body.get("parent_id") or None,
                             discovered_from=body.get("discovered_from") or None,
                             depends_on=depends_on,
@@ -769,6 +780,9 @@ def make_handler(
                             identity_match_score=body["identity_match_score"] if "identity_match_score" in body else _UNSET,
                             identity_verified_at=body["identity_verified_at"] if "identity_verified_at" in body else _UNSET,
                             project=body["project"] if "project" in body else _UNSET,
+                            task_category=(
+                                body["task_category"] if "task_category" in body else _UNSET
+                            ),
                             root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
                             reason=body.get("reason") or "",
                             actor=body.get("actor") or "user",

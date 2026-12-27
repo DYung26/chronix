@@ -149,7 +149,8 @@ def _sync_single_source_with_retries(
                 )
 
             is_tab_scoped = bool(source.root_tab_id or source.project_tab)
-            project_name = source.project_name if is_tab_scoped else doc_structure.title
+            use_canonical_name = is_tab_scoped or source.task_category in ("non_directory", "no_project")
+            project_name = source.project_name if use_canonical_name else doc_structure.title
             tasks = deriver.derive_todo_list(doc_structure.to_dict(), source=source.type)
             meetings = parse_document_meetings(doc_structure.to_dict(), tz=tz)
 
@@ -169,6 +170,7 @@ def _sync_single_source_with_retries(
                 source=source.type,
                 document_id=doc_id,
                 priority=priority,
+                task_category=source.task_category,
             )
 
             task_word = "task" if len(tasks) == 1 else "tasks"

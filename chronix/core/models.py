@@ -6,6 +6,7 @@ from pydantic import BaseModel, field_validator, model_validator
 import secrets
 
 from chronix.core.delegation import DelegationMode
+from chronix.core.taxonomy import TaskCategory
 
 
 ExecutionMode = Literal["atomic", "flex", "contiguous_preferred"]
@@ -59,6 +60,7 @@ class Task(BaseModel):
     title: str
     description: Optional[str] = None
     project: Optional[str] = None
+    task_category: Optional[TaskCategory] = None
     section: Optional[str] = None
     document_title: Optional[str] = None
     estimated_duration: timedelta

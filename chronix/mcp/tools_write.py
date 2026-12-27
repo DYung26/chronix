@@ -31,6 +31,7 @@ from chronix.cli.commands import (
 from chronix.core.delegation import validate_delegation_fields
 from chronix.core.metadata import parse_deadline, parse_duration
 from chronix.core.models import WorkSession, generate_task_id
+from chronix.core.taxonomy import CATEGORY_NO_PROJECT, validate_task_category
 from chronix.core.metadata import (
     KEY_ACTIVE_SINCE,
     KEY_SESSION_DISCARDED,
@@ -78,10 +79,46 @@ def _ensure_write_context(source_token: Optional[str] = None) -> Optional[dict[s
     return _ensure_context(require_all=True)
 
 
-def _resolve_write_source(source_token: Optional[str], config):
-    """Resolve the target source for `add`, honoring a single configured source as default."""
+def _resolve_project_name(config, token: Optional[str]) -> Optional[str]:
+    if token is not None and hasattr(config, "find_project"):
+        project_config = config.find_project(token)
+        if project_config is not None:
+            return project_config.name
+    if hasattr(config, "resolve_project_name"):
+        resolved = config.resolve_project_name(token)
+        if isinstance(resolved, str):
+            return resolved
+    return None
+
+
+def _has_any_sources(config) -> bool:
+    if hasattr(config, "effective_sources"):
+        if config.effective_sources():
+            return True
+    return bool(config.all_sources())
+
+
+def _resolve_write_source(
+    source_token: Optional[str],
+    config,
+    *,
+    task_category: Optional[str] = None,
+):
+    """Resolve the target source for `add`.
+
+    Supports configured directory/non_directory projects, unconfigured
+    non_directory projects from registry.yaml (local-file fallback), and
+    unattached no_project tasks when source_token is omitted or matches a
+    no_project alias (no_project, _no_project, none, "").
+    """
     if source_token is not None:
-        return config.resolve_source(source_token)
+        return config.resolve_source(source_token, task_category=task_category)
+    taxonomy_cfg = getattr(config, "taxonomy", None)
+    enable_no_project = getattr(taxonomy_cfg, "enable_no_project", True)
+    if task_category == CATEGORY_NO_PROJECT or (task_category is None and enable_no_project):
+        fallback = config.resolve_source(None, task_category=CATEGORY_NO_PROJECT)
+        if fallback is not None:
+            return fallback
     all_sources = config.all_sources()
     return all_sources[0] if len(all_sources) == 1 else None
 
@@ -130,6 +167,7 @@ def add_task(
     duration: str,
     title: str,
     source_token: Optional[str] = None,
+    task_category: Optional[str] = None,
     tab: Optional[str] = None,
     description: Optional[str] = None,
     external_deadline: Optional[str] = None,
@@ -144,13 +182,17 @@ def add_task(
     assigned_agent: Optional[str] = None,
     pr_url: Optional[str] = None,
 ) -> dict[str, Any]:
-    """Create a new task in a project's source.
+    """Create a new task in a project's source or in the canonical no_project source.
 
     `duration` accepts forms like "2h", "30m", "2hours", "30minutes".
-    `source_token` (a project name) is required unless exactly one source is
-    configured across all projects. `tab` selects the
-    tab by title or ID and only applies to a google_docs source; without
-    it, the task goes into the first tab with a TASKS section.
+    `source_token` accepts a configured project name, a non-directory project
+    from registry.yaml (e.g. "os", "workflow", "mte", "agentic-ai"), or a
+    no_project alias ("no_project", "_no_project", "none", ""). Omitting
+    `source_token` creates a `no_project` task backed by the configured
+    canonical local file. `task_category` may optionally be set to
+    `directory`, `non_directory`, or `no_project` (auto-resolved otherwise).
+    `tab` selects the tab by title or ID and only applies to a google_docs
+    source; without it, the task goes into the first tab with a TASKS section.
     `external_deadline` and `user_deadline` are ISO-8601. `mode` is one of
     atomic/flex/contiguous_preferred; `track` is one of auto/primary/secondary.
     `delegation_mode` is one of human/provider_agent/internal_subagent; when
@@ -168,6 +210,10 @@ def add_task(
         return validation_error(f"Invalid mode '{mode}'. Valid: {', '.join(_VALID_MODES)}.", field="mode")
     if track is not None and track not in _VALID_TRACKS:
         return validation_error(f"Invalid track '{track}'. Valid: {', '.join(_VALID_TRACKS)}.", field="track")
+    try:
+        clean_category = validate_task_category(task_category)
+    except ValueError as e:
+        return validation_error(str(e), field="task_category")
 
     try:
         config = _load_config()
@@ -213,13 +259,12 @@ def add_task(
     except ValueError as e:
         return validation_error(str(e))
 
-    if not config.all_sources():
-        return validation_error("No sources configured. Run 'chronix config init' to set up.")
-
-    source = _resolve_write_source(source_token, config)
+    source = _resolve_write_source(source_token, config, task_category=clean_category)
     if source is None:
         if source_token is not None:
             return not_found_error("source", source_token)
+        if not _has_any_sources(config):
+            return validation_error("No sources configured. Run 'chronix config init' to set up.")
         return missing_fields_error(
             "add_task",
             [{
@@ -235,6 +280,8 @@ def add_task(
             return dup_error
 
     try:
+        if hasattr(config, "ensure_source_file"):
+            config.ensure_source_file(source)
         writer = _get_task_writer(tz, source_type=source.type, source=source)
         task_id = generate_task_id()
         writer.create_task(
@@ -276,6 +323,7 @@ def add_task(
         "title": title,
         "source_id": source.source_id,
         "project_name": source.project_name,
+        "task_category": source.task_category,
         "delegation_mode": clean_del_mode,
         "orchestration_provider": clean_provider,
         "orchestration_id": clean_orch_id,
@@ -291,7 +339,7 @@ def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: 
 
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
-        if not config.all_sources():
+        if not _has_any_sources(config):
             return validation_error("No sources configured.")
         return missing_fields_error(
             command,
@@ -317,7 +365,13 @@ def _apply_update(command: str, task_id: str, update: TaskUpdate, source_token: 
     except Exception as e:
         return command_error(f"Update failed: {e}")
 
-    return {"ok": True, "task_id": task_id, "source_id": source.source_id, "project_name": source.project_name}
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "source_id": source.source_id,
+        "project_name": source.project_name,
+        "task_category": source.task_category,
+    }
 
 
 def _validate_and_normalize_pr_url_metadata(
@@ -797,7 +851,7 @@ def delete_task(task_id: str, source_token: Optional[str] = None) -> dict[str, A
 
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
-        if not config.all_sources():
+        if not _has_any_sources(config):
             return validation_error("No sources configured.")
         return missing_fields_error(
             "delete_task",
@@ -816,7 +870,13 @@ def delete_task(task_id: str, source_token: Optional[str] = None) -> dict[str, A
     except Exception as e:
         return command_error(f"Delete failed: {e}")
 
-    return {"ok": True, "task_id": task_id, "source_id": source.source_id, "project_name": source.project_name}
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "source_id": source.source_id,
+        "project_name": source.project_name,
+        "task_category": source.task_category,
+    }
 
 
 def deadlines_apply(
@@ -846,10 +906,9 @@ def deadlines_apply(
     config = _load_config()
     project_name = None
     if project_token is not None:
-        project_config = config.find_project(project_token)
-        if project_config is None:
+        project_name = _resolve_project_name(config, project_token)
+        if project_name is None:
             return not_found_error("project", project_token)
-        project_name = project_config.name
 
     aggregator = TaskAggregator()
     aggregated_tasks = aggregator.aggregate(_context.projects)

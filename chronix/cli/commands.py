@@ -306,13 +306,14 @@ def _is_block_active(time_block) -> bool:
 
 def _resolve_project_token(token: str, config: 'ChronixConfig') -> Optional[str]:
     """
-    Resolve a token (project name) to the project's canonical name.
-
-    Returns the project name if the token matches a configured project,
-    else None.
+    Resolve a token (project name, non_dir project, or no_project alias) to the project's canonical name.
     """
     project = config.find_project(token)
-    return project.name if project is not None else None
+    if project is not None:
+        return project.name
+    if hasattr(config, "resolve_project_name"):
+        return config.resolve_project_name(token)
+    return None
 
 
 def _configured_tz(config: 'ChronixConfig') -> ZoneInfo:
@@ -372,14 +373,9 @@ def sync_command(args: list[str]) -> int:
             console.print("Run [cyan]chronix config init[/cyan] to create a default configuration.")
             return 1
 
-        if not config.projects:
-            print_warning("No projects configured in your config file.")
-            console.print(f"Edit [cyan]{ChronixConfig.get_default_path()}[/cyan] and add projects to sync.")
-            return 1
-
         # If specific tokens were requested, resolve and validate all before fetching any
         if tokens:
-            unknown = [t for t in tokens if config.find_project(t) is None]
+            unknown = [t for t in tokens if _resolve_project_token(t, config) is None]
             if unknown:
                 for token in unknown:
                     print_error(f"Unknown project '{token}'")
@@ -391,14 +387,29 @@ def sync_command(args: list[str]) -> int:
             seen: set[str] = set()
             project_names: list[str] = []
             for t in tokens:
-                resolved = config.find_project(t).name
+                resolved = _resolve_project_token(t, config)
+                assert resolved is not None
                 if resolved not in seen:
                     seen.add(resolved)
                     project_names.append(resolved)
+            sources_to_sync = []
+            for name in project_names:
+                proj_sources = config.sources_for_project(name)
+                for src in proj_sources:
+                    config.ensure_source_file(src)
+                sources_to_sync.extend(proj_sources)
         else:
-            project_names = [p.name for p in config.projects]
-
-        sources_to_sync = [s for s in config.all_sources() if s.project_name in project_names]
+            sources_to_sync = config.effective_sources()
+            if not config.projects and not sources_to_sync:
+                print_warning("No projects configured in your config file.")
+                console.print(f"Edit [cyan]{ChronixConfig.get_default_path()}[/cyan] and add projects to sync.")
+                return 1
+            seen_names: set[str] = set()
+            project_names = []
+            for src in sources_to_sync:
+                if src.project_name not in seen_names:
+                    seen_names.add(src.project_name)
+                    project_names.append(src.project_name)
 
         # Authenticate the Google Docs client only if at least one Docs source
         # is actually in scope -- local-files-only syncs need no auth step.
@@ -1173,7 +1184,8 @@ def projects_command(args: list[str]) -> int:
 
         config = ChronixConfig.load_or_default()
 
-        if not config.projects:
+        effective_sources = config.effective_sources()
+        if not config.projects and not effective_sources:
             print_warning("No projects configured in your config file.")
             console.print(f"Edit [cyan]{ChronixConfig.get_default_path()}[/cyan] and add projects.")
             return 0
@@ -1182,6 +1194,7 @@ def projects_command(args: list[str]) -> int:
             config.projects,
             key=lambda p: p.priority if p.priority is not None else float("inf")
         )
+        taxonomy = config.get_taxonomy()
 
         synced_project_ids = {p.project_context.project_id for p in _context.projects}
         aggregator = TaskAggregator()
@@ -1189,7 +1202,9 @@ def projects_command(args: list[str]) -> int:
         by_project = aggregator.get_tasks_by_project(aggregated)
 
         rows = []
+        seen_names: set[str] = set()
         for project in ranked:
+            seen_names.add(project.name)
             tasks = by_project.get(project.name, [])
             open_cnt = sum(1 for t in tasks if not t.completed)
             sources_info = []
@@ -1200,11 +1215,33 @@ def projects_command(args: list[str]) -> int:
             rows.append(
                 {
                     "name": project.label(),
+                    "task_category": project.effective_category(taxonomy),
                     "priority": project.priority,
                     "synced": project.name in synced_project_ids,
                     "open": open_cnt,
                     "total": len(tasks),
                     "sources": sources_info,
+                }
+            )
+
+        for source in effective_sources:
+            if source.project_name in seen_names:
+                continue
+            seen_names.add(source.project_name)
+            tasks = by_project.get(source.project_name, [])
+            open_cnt = sum(1 for t in tasks if not t.completed)
+            short_id = Path(source.source_id).name if source.type == "local_files" else (
+                source.source_id[:18] + "…" if len(source.source_id) > 20 else source.source_id
+            )
+            rows.append(
+                {
+                    "name": source.project_name,
+                    "task_category": source.task_category,
+                    "priority": source.priority,
+                    "synced": source.project_name in synced_project_ids,
+                    "open": open_cnt,
+                    "total": len(tasks),
+                    "sources": [{"type": source.type, "short_id": short_id}],
                 }
             )
 
@@ -1644,6 +1681,7 @@ def add_command(args: list[str]) -> int:
         return _add_command_interactive()
 
     source_token: Optional[str] = None
+    task_category: Optional[str] = None
     tab_token: Optional[str] = None
     description: Optional[str] = None
     external_deadline_str: Optional[str] = None
@@ -1665,8 +1703,11 @@ def add_command(args: list[str]) -> int:
     while i < len(args):
         arg = args[i]
         has_value = i + 1 < len(args) and not (args[i + 1].startswith("--") and len(args[i + 1]) > 2)
-        if arg == "--source":
+        if arg in ("--source", "--project"):
             source_token = args[i + 1] if has_value else prompt_value("Source (project name)")
+            i += 2 if has_value else 1
+        elif arg in ("--category", "--task-category"):
+            task_category = args[i + 1] if has_value else prompt_value("Task category (directory/non_directory/no_project)")
             i += 2 if has_value else 1
         elif arg == "--tab":
             tab_token = args[i + 1] if has_value else prompt_value("Tab (title or ID)")
@@ -1749,18 +1790,30 @@ def add_command(args: list[str]) -> int:
         print_error(str(e))
         return 1
 
-    all_sources = config.all_sources()
-    if not all_sources:
-        print_error("No sources configured. Run 'chronix config init' to set up.")
+    from chronix.core.taxonomy import CATEGORY_NO_PROJECT, validate_task_category
+
+    try:
+        clean_category = validate_task_category(task_category)
+    except ValueError as e:
+        print_error(str(e))
         return 1
 
+    all_sources = config.all_sources()
     if source_token is not None:
-        source = config.resolve_source(source_token)
+        source = config.resolve_source(source_token, task_category=clean_category)
         if source is None:
             print_error(f"Unknown source: '{source_token}'")
             return 1
+    elif clean_category == CATEGORY_NO_PROJECT or (clean_category is None and config.taxonomy.enable_no_project):
+        source = config.resolve_source(None, task_category=CATEGORY_NO_PROJECT)
+        if source is None:
+            print_error("No sources configured. Run 'chronix config init' to set up.")
+            return 1
     elif len(all_sources) == 1:
         source = all_sources[0]
+    elif not all_sources:
+        print_error("No sources configured. Run 'chronix config init' to set up.")
+        return 1
     else:
         print_error("Multiple sources configured. Specify one with --source <name>")
         for s in all_sources:
@@ -1804,6 +1857,7 @@ def add_command(args: list[str]) -> int:
             return 1
 
     try:
+        config.ensure_source_file(source)
         writer = _get_task_writer(tz, source_type=source.type, source=source)
         task_id = generate_task_id()
         writer.create_task(
@@ -1829,7 +1883,9 @@ def add_command(args: list[str]) -> int:
             ),
         )
         _resync_project_sources(source.project_name, config)
-        print_success(f"Task added: {title} ({duration_str}) [id={task_id}]")
+        print_success(
+            f"Task added: {title} ({duration_str}) [id={task_id}, project={source.project_name}, category={source.task_category}]"
+        )
         return 0
     except DuplicateRefError as e:
         print_error(str(e))
@@ -2201,7 +2257,7 @@ def _resolve_edit_source(task_id: str, source_token: Optional[str], config) -> O
     actually holds task_id (see _find_source_for_task) -- this is the
     settled default for edit commands, since the task's existing location is
     unambiguous and doesn't need the user to specify it. Falls back to the
-    single configured source if there's only one and detection found
+    single configured/effective source if there's only one and detection found
     nothing (e.g. a task not yet synced into context).
     """
     if source_token is not None:
@@ -2209,7 +2265,7 @@ def _resolve_edit_source(task_id: str, source_token: Optional[str], config) -> O
     found = _find_source_for_task(task_id, config)
     if found is not None:
         return found
-    all_sources = config.all_sources()
+    all_sources = config.effective_sources() if hasattr(config, "effective_sources") else config.all_sources()
     if len(all_sources) == 1:
         return all_sources[0]
     return None
@@ -2276,11 +2332,12 @@ def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -
 
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
-        if not config.all_sources():
+        eff_sources = config.effective_sources() if hasattr(config, "effective_sources") else config.all_sources()
+        if not eff_sources:
             print_error("No sources configured.")
         else:
             print_error("Multiple sources configured for this task's project. Specify one with --source <name>")
-            for s in config.all_sources():
+            for s in eff_sources:
                 console.print(f"  [cyan]{s.label()}[/cyan]")
         return 1
 
@@ -2315,7 +2372,12 @@ def _find_duplicate_ref_task(ref_value: str, task_id: Optional[str] = None) -> O
 
 def _ensure_all_sources_loaded_for_pr_check(config) -> Optional[str]:
     """Ensure every configured source across all projects is loaded in ``_context.projects``."""
-    all_sources = config.all_sources() if hasattr(config, "all_sources") else []
+    if hasattr(config, "effective_sources"):
+        all_sources = config.effective_sources()
+    elif hasattr(config, "all_sources"):
+        all_sources = config.all_sources()
+    else:
+        all_sources = []
     configured_sources = {(s.project_name, s.type, s.source_id) for s in all_sources}
     if not configured_sources:
         return None
@@ -3497,11 +3559,12 @@ def delete_command(args: list[str]) -> int:
 
     source = _resolve_edit_source(task_id, source_token, config)
     if source is None:
-        if not config.all_sources():
+        eff_sources = config.effective_sources() if hasattr(config, "effective_sources") else config.all_sources()
+        if not eff_sources:
             print_error("No sources configured.")
         else:
             print_error("Multiple sources configured for this task's project. Specify one with --source <name>")
-            for s in config.all_sources():
+            for s in eff_sources:
                 console.print(f"  [cyan]{s.label()}[/cyan]")
         return 1
 
@@ -3656,8 +3719,8 @@ def _graph_add_command(args: list[str]) -> int:
     from chronix.core.graph import GraphError, TaskGraphStore
 
     usage = (
-        "Usage: graph add <title> [--project <p>] [--parent <id>] "
-        "[--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] "
+        "Usage: graph add <title> [--project <p>] [--category <directory|non_directory|no_project>] "
+        "[--parent <id>] [--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] "
         "[--plan <text>] [--assignee <name>] "
         "[--delegation-mode <human|provider_agent|internal_subagent>] "
         "[--provider <name>] [--orchestration-id <id>] [--assigned-agent <agent>] "
@@ -3670,6 +3733,8 @@ def _graph_add_command(args: list[str]) -> int:
             args,
             value_flags={
                 "--project",
+                "--category",
+                "--task-category",
                 "--parent",
                 "--discovered-from",
                 "--depends",
@@ -3707,12 +3772,14 @@ def _graph_add_command(args: list[str]) -> int:
     depends_raw = flags.get("--depends", "")
     depends_on = [d.strip() for d in depends_raw.split(",") if d.strip()] if depends_raw else None
     provider = flags.get("--provider") or flags.get("--orchestration-provider")
+    task_category = flags.get("--category") or flags.get("--task-category")
 
     store = TaskGraphStore(providers=_configured_graph_providers())
     try:
         node = store.create_node(
             title,
             project=flags.get("--project", ""),
+            task_category=task_category,
             parent_id=flags.get("--parent"),
             discovered_from=flags.get("--discovered-from"),
             depends_on=depends_on,
@@ -3738,7 +3805,10 @@ def _graph_add_command(args: list[str]) -> int:
         print_error(str(e))
         return 1
 
-    print_success(f"Created graph node [{node['id']}] {node['title']} (v{node['version']})")
+    print_success(
+        f"Created graph node [{node['id']}] {node['title']} "
+        f"(category={node['task_category']}, v{node['version']})"
+    )
     return 0
 
 
@@ -3776,6 +3846,8 @@ def _graph_update_command(args: list[str]) -> int:
                 "--identity-match-score",
                 "--identity-verified-at",
                 "--project",
+                "--category",
+                "--task-category",
                 "--root-task",
                 "--reason",
                 "--actor",
@@ -3839,6 +3911,9 @@ def _graph_update_command(args: list[str]) -> int:
         kwargs["identity_match_score"] = flags["--identity-match-score"]
     if "--project" in flags:
         kwargs["project"] = flags["--project"]
+    if "--category" in flags or "--task-category" in flags:
+        raw_cat = flags.get("--category", flags.get("--task-category", ""))
+        kwargs["task_category"] = None if raw_cat in ("-", "auto", "") else raw_cat
     if "--root-task" in flags:
         kwargs["root_task_id"] = None if flags["--root-task"] in ("-", "none", "") else flags["--root-task"]
 
@@ -3957,11 +4032,11 @@ def _graph_done_command(args: list[str]) -> int:
 def _graph_show_command(args: list[str]) -> int:
     from chronix.core.graph import GraphError, TaskGraphStore
 
-    usage = "Usage: graph show [<id>] [--project <p>] [--mermaid]"
+    usage = "Usage: graph show [<id>] [--project <p>] [--category <directory|non_directory|no_project>] [--mermaid]"
     try:
         positionals, flags = _parse_graph_flags(
             args,
-            value_flags={"--project"},
+            value_flags={"--project", "--category", "--task-category"},
             bool_flags={"--mermaid"},
         )
     except ValueError as e:
@@ -3971,14 +4046,19 @@ def _graph_show_command(args: list[str]) -> int:
 
     root_id = positionals[0] if positionals else None
     project = flags.get("--project")
+    task_category = flags.get("--category") or flags.get("--task-category")
     as_mermaid = bool(flags.get("--mermaid", False))
 
     store = TaskGraphStore()
     try:
         if as_mermaid:
-            output = store.export_mermaid(root_id=root_id, project=project)
+            output = store.export_mermaid(
+                root_id=root_id, project=project, task_category=task_category
+            )
         else:
-            output = store.render_tree_text(root_id=root_id, project=project)
+            output = store.render_tree_text(
+                root_id=root_id, project=project, task_category=task_category
+            )
     except GraphError as e:
         print_error(str(e))
         return 1
@@ -4023,17 +4103,23 @@ def _graph_history_command(args: list[str]) -> int:
 def _graph_ready_command(args: list[str]) -> int:
     from chronix.core.graph import GraphError, TaskGraphStore
 
-    usage = "Usage: graph ready [--project <p>]"
+    usage = "Usage: graph ready [--project <p>] [--category <directory|non_directory|no_project>]"
     try:
-        _, flags = _parse_graph_flags(args, value_flags={"--project"})
+        _, flags = _parse_graph_flags(
+            args, value_flags={"--project", "--category", "--task-category"}
+        )
     except ValueError as e:
         print_error(str(e))
         console.print(f"[dim]{usage}[/dim]")
         return 1
 
+    task_category = flags.get("--category") or flags.get("--task-category")
     store = TaskGraphStore()
     try:
-        ready = store.get_ready_nodes(project=flags.get("--project"))
+        ready = store.get_ready_nodes(
+            project=flags.get("--project"),
+            task_category=task_category,
+        )
     except GraphError as e:
         print_error(str(e))
         return 1
@@ -4045,10 +4131,15 @@ def _graph_ready_command(args: list[str]) -> int:
     console.print(f"[bold]Ready nodes ({len(ready)}):[/bold]")
     for node in ready:
         proj = f" [{node['project']}]" if node["project"] else ""
+        cat = (
+            f" ({node['task_category']})"
+            if node.get("task_category") in ("non_directory", "no_project")
+            else ""
+        )
         assignee = f" @{node['assignee']}" if node.get("assignee") else ""
         ver = f" v{node['version']}" if node["version"] > 1 else ""
         console.print(
-            f"  ○ [{node['id']}] {node['title']}{proj}{assignee}{ver}",
+            f"  ○ [{node['id']}] {node['title']}{proj}{cat}{assignee}{ver}",
             markup=False,
         )
     return 0
@@ -4152,13 +4243,13 @@ def graph_command(args: list[str]) -> int:
         console.print("[bold]Usage:[/bold]")
         console.print("  graph ensure-root --root-task <task_id> --title <title> --raw-prompt-file <private_path>")
         console.print("  graph prompt --root-task <task_id> --output-file <private_path>")
-        console.print("  graph add <title> [--project <p>] [--parent <id>] [--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] [--plan <text>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>]")
-        console.print("  graph update <id> [--title <t>] [--status <s>] [--plan <text>] [--parent <id>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--reason <why>]")
+        console.print("  graph add <title> [--project <p>] [--category <directory|non_directory|no_project>] [--parent <id>] [--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] [--plan <text>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>]")
+        console.print("  graph update <id> [--title <t>] [--status <s>] [--plan <text>] [--parent <id>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--project <p>] [--category <c>] [--reason <why>]")
         console.print("  graph done <id> [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--assignee <name>] [--reason <why>]")
-        console.print("  graph show [<id>] [--project <p>] [--mermaid]")
+        console.print("  graph show [<id>] [--project <p>] [--category <directory|non_directory|no_project>] [--mermaid]")
         console.print("  graph card [<id>] [--root-task <task_id>] [--project <p>] [--json] [--watch <seconds>]")
         console.print("  graph history <id>")
-        console.print("  graph ready [--project <p>]")
+        console.print("  graph ready [--project <p>] [--category <directory|non_directory|no_project>]")
         return 0
 
     subcmd, rest = args[0], args[1:]
@@ -4421,17 +4512,27 @@ def tasks_command(args: list[str]) -> int:
         return 1
 
     project_filter = None
+    category_filter = None
     status = "incomplete"
     track_filter = None
     mode_filter = None
     search_query = None
     limit = 30
 
+    from chronix.core.taxonomy import classify_project, load_taxonomy, validate_task_category
+
     i = 0
     while i < len(args):
         flag = args[i]
         if flag in ("--project", "-p") and i + 1 < len(args):
             project_filter = args[i + 1]
+            i += 2
+        elif flag in ("--category", "--task-category") and i + 1 < len(args):
+            try:
+                category_filter = validate_task_category(args[i + 1])
+            except ValueError as e:
+                print_error(str(e))
+                return 1
             i += 2
         elif flag in ("--status", "-s") and i + 1 < len(args):
             status = args[i + 1]
@@ -4478,17 +4579,33 @@ def tasks_command(args: list[str]) -> int:
     elif status == "complete":
         filtered = [t for t in filtered if t.completed]
     if project_filter:
-        target_proj = project_filter.strip().lower()
-        matching_names = {target_proj}
-        for p in _context.projects:
-            pid = (p.project_context.project_id or "").lower()
-            pname = (p.project_context.project_name or "").lower()
-            if pid == target_proj or pname == target_proj:
-                if pid:
-                    matching_names.add(pid)
-                if pname:
-                    matching_names.add(pname)
-        filtered = [t for t in filtered if (t.project or "").lower() in matching_names]
+        taxonomy = _context.config.get_taxonomy() if _context.config is not None else load_taxonomy()
+        if taxonomy.is_no_project(project_filter):
+            filtered = [
+                t
+                for t in filtered
+                if (t.task_category or taxonomy.classify(t.project)) == "no_project"
+            ]
+        else:
+            target_proj = project_filter.strip().lower()
+            canonical = taxonomy.canonicalize_project(project_filter).lower()
+            matching_names = {target_proj, canonical}
+            for p in _context.projects:
+                pid = (p.project_context.project_id or "").lower()
+                pname = (p.project_context.project_name or "").lower()
+                if pid in matching_names or pname in matching_names:
+                    if pid:
+                        matching_names.add(pid)
+                    if pname:
+                        matching_names.add(pname)
+            filtered = [t for t in filtered if (t.project or "").lower() in matching_names]
+    if category_filter:
+        taxonomy = _context.config.get_taxonomy() if _context.config is not None else load_taxonomy()
+        filtered = [
+            t
+            for t in filtered
+            if (t.task_category or taxonomy.classify(t.project)) == category_filter
+        ]
     if track_filter:
         filtered = [t for t in filtered if resolve_track(t) == track_filter]
     if mode_filter:

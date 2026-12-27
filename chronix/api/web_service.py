@@ -23,6 +23,7 @@ from chronix.core.aggregation import TaskAggregator
 from chronix.core.metadata import serialize_duration
 from chronix.core.models import DaySchedule, ScheduledTask, Task, TimeBlock
 from chronix.core.scheduler import SchedulingEngine
+from chronix.core.taxonomy import TaskCategory, classify_project, validate_task_category
 from chronix.core.tracks import partition_by_track, resolve_track
 from chronix.mcp import tools_read, tools_write
 
@@ -174,6 +175,7 @@ def serialize_rich_task(
     task: Task,
     *,
     project_label: Optional[str] = None,
+    task_category: Optional[TaskCategory] = None,
     queue_position: Optional[int] = None,
     queue_length: Optional[int] = None,
     now: Optional[datetime] = None,
@@ -196,12 +198,15 @@ def serialize_rich_task(
         recorded_updated_at=recorded_updated_at,
     )
     updated_iso = updated_dt.isoformat() if updated_dt else None
+    effective_project = project_label or task.project
+    effective_category = task_category or task.task_category or classify_project(effective_project)
 
     return {
         "id": task.id,
         "title": task.title,
         "description": task.description,
-        "project": project_label or task.project,
+        "project": effective_project,
+        "task_category": effective_category,
         "section": task.section,
         "document_title": task.document_title,
         "source": task.source,
@@ -500,7 +505,7 @@ class WebAppService:
         if _context.projects:
             return None
         config = self._config()
-        if not config.projects:
+        if not config.projects and not config.effective_sources():
             return None
         res = tools_read.sync()
         if not res.get("ok") and not _context.projects:
@@ -819,6 +824,7 @@ class WebAppService:
         self,
         *,
         project: Optional[str] = None,
+        task_category: Optional[str] = None,
         status: str = "incomplete",
         track: Optional[str] = None,
         mode: Optional[str] = None,
@@ -833,6 +839,10 @@ class WebAppService:
                     "error": "validation_error",
                     "message": f"Invalid sort '{sort}'. Expected one of: {', '.join(sorted(VALID_TASK_SORTS))}",
                 }
+            try:
+                clean_category = validate_task_category(task_category)
+            except ValueError as exc:
+                return {"ok": False, "error": "validation_error", "message": str(exc)}
 
             config = self._config()
             tz = ZoneInfo(config.scheduling.timezone)
@@ -854,18 +864,33 @@ class WebAppService:
                 return {"ok": False, "error": "validation_error", "message": f"Invalid status '{status}'"}
 
             if project:
-                target_proj = project.strip().lower()
-                # Match against both configured project_id and display project_name
-                matching_names = {target_proj}
-                for p in _context.projects:
-                    pid = (p.project_context.project_id or "").lower()
-                    pname = (p.project_context.project_name or "").lower()
-                    if pid == target_proj or pname == target_proj:
-                        if pid:
-                            matching_names.add(pid)
-                        if pname:
-                            matching_names.add(pname)
-                filtered = [t for t in filtered if (t.project or "").lower() in matching_names]
+                taxonomy = config.get_taxonomy()
+                if taxonomy.is_no_project(project):
+                    filtered = [
+                        t
+                        for t in filtered
+                        if (t.task_category or taxonomy.classify(t.project)) == "no_project"
+                    ]
+                else:
+                    target_proj = project.strip().lower()
+                    canonical = taxonomy.canonicalize_project(project).lower()
+                    matching_names = {target_proj, canonical}
+                    for p in _context.projects:
+                        pid = (p.project_context.project_id or "").lower()
+                        pname = (p.project_context.project_name or "").lower()
+                        if pid in matching_names or pname in matching_names:
+                            if pid:
+                                matching_names.add(pid)
+                            if pname:
+                                matching_names.add(pname)
+                    filtered = [t for t in filtered if (t.project or "").lower() in matching_names]
+            if clean_category:
+                taxonomy = config.get_taxonomy()
+                filtered = [
+                    t
+                    for t in filtered
+                    if (t.task_category or taxonomy.classify(t.project)) == clean_category
+                ]
             if track and track != "all":
                 filtered = [t for t in filtered if resolve_track(t) == track]
             if mode and mode != "all":
@@ -967,6 +992,7 @@ class WebAppService:
             data["project_context"] = {
                 "project_id": agg_task.project_context.project_id,
                 "project_name": agg_task.project_context.project_name,
+                "task_category": agg_task.project_context.task_category,
                 "source": agg_task.project_context.source,
                 "document_id": agg_task.project_context.document_id,
                 "priority": agg_task.project_context.priority,
@@ -985,7 +1011,8 @@ class WebAppService:
             res = tools_write.add_task(
                 duration=duration,
                 title=title,
-                source_token=payload.get("project") or payload.get("source_token") or None,
+                source_token=payload.get("project") if "project" in payload else payload.get("source_token"),
+                task_category=payload.get("task_category") or None,
                 tab=payload.get("tab") or None,
                 description=payload.get("description") or None,
                 external_deadline=payload.get("external_deadline") or None,
@@ -1136,9 +1163,12 @@ class WebAppService:
                 config.projects,
                 key=lambda p: p.priority if p.priority is not None else float("inf"),
             )
+            taxonomy = config.get_taxonomy()
 
             projects_out = []
+            seen_names: set[str] = set()
             for p in ranked:
+                seen_names.add(p.name)
                 tasks = by_project.get(p.name, [])
                 incomplete = [t for t in tasks if not t.completed]
                 completed = [t for t in tasks if t.completed]
@@ -1150,6 +1180,7 @@ class WebAppService:
                 projects_out.append(
                     {
                         "name": p.name,
+                        "task_category": p.effective_category(taxonomy),
                         "priority": p.priority,
                         "synced": p.name in synced_ids,
                         "sources": [
@@ -1158,6 +1189,41 @@ class WebAppService:
                                 "source_id": s.document_id if s.type == "google_docs" else s.file_path,
                             }
                             for s in p.sources
+                        ],
+                        "counts": {
+                            "total": len(tasks),
+                            "incomplete": len(incomplete),
+                            "completed": len(completed),
+                            "overdue": len(overdue),
+                            "active": len(active),
+                            "remaining_minutes": remaining_mins,
+                        },
+                    }
+                )
+
+            for source in config.effective_sources():
+                if source.project_name in seen_names:
+                    continue
+                seen_names.add(source.project_name)
+                tasks = by_project.get(source.project_name, [])
+                incomplete = [t for t in tasks if not t.completed]
+                completed = [t for t in tasks if t.completed]
+                overdue = [
+                    t for t in incomplete if t.effective_deadline is not None and t.effective_deadline < now
+                ]
+                active = [t for t in incomplete if t.is_active]
+                remaining_mins = sum(_duration_minutes(t.remaining_duration) for t in incomplete)
+                projects_out.append(
+                    {
+                        "name": source.project_name,
+                        "task_category": source.task_category,
+                        "priority": source.priority,
+                        "synced": source.project_name in synced_ids,
+                        "sources": [
+                            {
+                                "type": source.type,
+                                "source_id": source.source_id,
+                            }
                         ],
                         "counts": {
                             "total": len(tasks),

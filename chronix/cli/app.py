@@ -69,6 +69,8 @@ def _resolve_project_token_for_source(source_token: str, config) -> Optional[str
     source = config.resolve_source(source_token)
     if source is not None:
         return source.project_name
+    if hasattr(config, "resolve_project_name"):
+        return config.resolve_project_name(source_token)
     project = config.find_project(source_token)
     return project.name if project is not None else None
 
