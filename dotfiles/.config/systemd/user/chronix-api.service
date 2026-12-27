@@ -5,7 +5,6 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Projects/chronix
 ExecStart=%h/.local/bin/chronix-api --host 127.0.0.1 --port 8766
 Restart=on-failure
 RestartSec=5
