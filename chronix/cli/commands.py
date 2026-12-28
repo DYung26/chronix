@@ -2406,9 +2406,11 @@ def _find_duplicate_pr_url_task(
 
 
 def _ensure_full_context_for_ref_check(config) -> bool:
-    """Ensure every configured source is loaded in `_context.projects` before ref validation."""
-    err = _ensure_all_sources_loaded_for_pr_check(config)
-    if err is not None:
+    """Refresh all sources noninteractively before validating ref uniqueness."""
+    from chronix.mcp.tools_read import sync as mcp_sync
+
+    sync_res = mcp_sync()
+    if not sync_res.get("ok") or sync_res.get("failures"):
         print_error("Cannot verify ref uniqueness because full project sync failed.")
         return False
     return True
