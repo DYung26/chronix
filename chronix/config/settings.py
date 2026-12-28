@@ -675,6 +675,14 @@ class ChronixConfig(BaseModel):
                 if resolved_str in seen_non_dir or resolved_str in configured_file_paths:
                     continue
                 proj_name = md_file.stem
+                try:
+                    first_line = md_file.read_text(encoding="utf-8").splitlines()[0].strip()
+                    if first_line.startswith("# "):
+                        heading = first_line[2:].strip()
+                        if heading:
+                            proj_name = heading
+                except (OSError, IndexError):
+                    pass
                 if proj_name.lower() in configured_names_lower:
                     continue
                 refs.append(SourceRef(
