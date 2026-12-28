@@ -98,6 +98,9 @@ def _check_duplicate_ref(
     context_error = _ensure_write_context(None)
     if context_error is not None:
         return context_error
+    from chronix.cli.commands import sync_command
+    if sync_command([]) != 0:
+        return command_error("Cannot verify ref uniqueness because full project sync failed.")
 
     conflict = _find_duplicate_ref_task(normalized, exclude_task_id)
     if conflict is not None:
