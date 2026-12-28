@@ -680,7 +680,14 @@ def _mark_done_impl(
 ) -> dict[str, Any]:
     from chronix.core.graph import TaskGraphStore
 
-    store = graph_store if graph_store is not None else TaskGraphStore()
+    if graph_store is not None:
+        store = graph_store
+    else:
+        try:
+            reg_path = _load_config().taxonomy.registry_path
+        except Exception:
+            reg_path = None
+        store = TaskGraphStore(registry_path=reg_path)
     subtask_err = store.format_incomplete_subtasks_error(task_id)
     if subtask_err:
         return validation_error(subtask_err, field="task_id")

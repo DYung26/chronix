@@ -19,6 +19,14 @@ from chronix.core.graph import (
 from chronix.mcp.errors import command_error, not_found_error, validation_error
 
 
+def _configured_registry_path():
+    try:
+        from chronix.config import ChronixConfig
+        return ChronixConfig.load_or_default().taxonomy.registry_path
+    except Exception:
+        return None
+
+
 def _configured_providers():
     try:
         from chronix.config import ChronixConfig
@@ -62,7 +70,10 @@ def graph_add_node(
     `assigned_agent`). Subtasks do not require actor/delegation at creation time
     unless created directly with `status="done"`.
     """
-    store = TaskGraphStore(providers=_configured_providers())
+    store = TaskGraphStore(
+        providers=_configured_providers(),
+        registry_path=_configured_registry_path(),
+    )
     try:
         node = store.create_node(
             title,
@@ -131,7 +142,10 @@ def graph_update_node(
     `status="done"` strictly requires actor/delegation metadata (`delegation_mode`
     or `assignee`) to be recorded.
     """
-    store = TaskGraphStore(providers=_configured_providers())
+    store = TaskGraphStore(
+        providers=_configured_providers(),
+        registry_path=_configured_registry_path(),
+    )
     kwargs: dict[str, Any] = {"reason": reason, "actor": actor}
     if title is not None:
         kwargs["title"] = title
@@ -201,7 +215,7 @@ def graph_show(
             field="format",
         )
 
-    store = TaskGraphStore()
+    store = TaskGraphStore(registry_path=_configured_registry_path())
     try:
         graph = store.get_graph(project=project, root_id=root_id, task_category=task_category)
         result: dict[str, Any] = {
@@ -229,7 +243,7 @@ def graph_show(
 
 def graph_history(node_id: str) -> dict[str, Any]:
     """Return the full append-only evolution timeline (v1 -> current) for a node."""
-    store = TaskGraphStore()
+    store = TaskGraphStore(registry_path=_configured_registry_path())
     try:
         node = store.get_node(node_id)
         if node is None:
@@ -247,7 +261,7 @@ def graph_ready(
     task_category: Optional[str] = None,
 ) -> dict[str, Any]:
     """List pending graph nodes whose dependencies are all done (unblocked work)."""
-    store = TaskGraphStore()
+    store = TaskGraphStore(registry_path=_configured_registry_path())
     try:
         nodes = store.get_ready_nodes(project=project, task_category=task_category)
         return {"ok": True, "count": len(nodes), "nodes": nodes}

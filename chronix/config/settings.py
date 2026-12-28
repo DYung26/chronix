@@ -671,17 +671,30 @@ class ChronixConfig(BaseModel):
                     task_category=CATEGORY_NON_DIRECTORY,
                 ))
 
+        configured_file_paths: set[str] = set()
+        for ref in refs:
+            if ref.type == "local_files":
+                try:
+                    configured_file_paths.add(str(Path(ref.source_id).expanduser().resolve()))
+                except OSError:
+                    configured_file_paths.add(str(Path(ref.source_id).expanduser()))
+
         sentinel = taxonomy.no_project.sentinel
         if self.taxonomy.enable_no_project and sentinel.lower() not in configured_names_lower:
             no_proj_path = self.no_project_file_path()
             if no_proj_path.is_file():
-                refs.append(SourceRef(
-                    type="local_files",
-                    source_id=str(no_proj_path),
-                    project_name=sentinel,
-                    priority=None,
-                    task_category=CATEGORY_NO_PROJECT,
-                ))
+                try:
+                    resolved_no_proj = str(no_proj_path.resolve())
+                except OSError:
+                    resolved_no_proj = str(no_proj_path)
+                if resolved_no_proj not in configured_file_paths:
+                    refs.append(SourceRef(
+                        type="local_files",
+                        source_id=str(no_proj_path),
+                        project_name=sentinel,
+                        priority=None,
+                        task_category=CATEGORY_NO_PROJECT,
+                    ))
 
         return refs
 
@@ -732,6 +745,12 @@ class ChronixConfig(BaseModel):
             clean = token.strip()
             return clean or None
 
+        clean = token.strip()
+        if clean:
+            fallback_path = self.non_dir_file_path(clean)
+            if fallback_path.is_file():
+                return clean
+
         return None
 
     def resolve_source(
@@ -754,7 +773,13 @@ class ChronixConfig(BaseModel):
 
         project = self.find_project(token) if token is not None else None
         if project is not None:
-            category = explicit_cat or project.effective_category(taxonomy)
+            configured_category = project.effective_category(taxonomy)
+            if explicit_cat is not None and explicit_cat != configured_category:
+                raise ValueError(
+                    f"Project '{project.name}' is configured with category "
+                    f"'{configured_category}', not '{explicit_cat}'."
+                )
+            category = configured_category
             for preferred_type in ("google_docs", "local_files"):
                 for source in project.sources:
                     if source.type == preferred_type:
@@ -840,6 +865,18 @@ class ChronixConfig(BaseModel):
                 return SourceRef(
                     type="local_files",
                     source_id=str(self.non_dir_file_path(clean)),
+                    project_name=clean,
+                    priority=None,
+                    task_category=CATEGORY_NON_DIRECTORY,
+                )
+
+        clean = token.strip()
+        if clean:
+            fallback_path = self.non_dir_file_path(clean)
+            if fallback_path.is_file():
+                return SourceRef(
+                    type="local_files",
+                    source_id=str(fallback_path),
                     project_name=clean,
                     priority=None,
                     task_category=CATEGORY_NON_DIRECTORY,

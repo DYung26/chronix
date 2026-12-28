@@ -3177,7 +3177,9 @@ def done_command(args: list[str]) -> int:
 
     from chronix.core.graph import TaskGraphStore
 
-    subtask_err = TaskGraphStore().format_incomplete_subtasks_error(task_id)
+    subtask_err = TaskGraphStore(
+        registry_path=getattr(getattr(config, "taxonomy", None), "registry_path", None)
+    ).format_incomplete_subtasks_error(task_id)
     if subtask_err:
         print_error(subtask_err)
         return 1
@@ -3610,6 +3612,15 @@ def _parse_graph_flags(
     return positionals, flags
 
 
+def _configured_graph_registry_path():
+    try:
+        from chronix.config import ChronixConfig
+        config = _context.config or ChronixConfig.load_or_default()
+        return config.taxonomy.registry_path
+    except Exception:
+        return None
+
+
 def _configured_graph_providers():
     try:
         from chronix.config import ChronixConfig
@@ -3774,7 +3785,10 @@ def _graph_add_command(args: list[str]) -> int:
     provider = flags.get("--provider") or flags.get("--orchestration-provider")
     task_category = flags.get("--category") or flags.get("--task-category")
 
-    store = TaskGraphStore(providers=_configured_graph_providers())
+    store = TaskGraphStore(
+        providers=_configured_graph_providers(),
+        registry_path=_configured_graph_registry_path(),
+    )
     try:
         node = store.create_node(
             title,
@@ -3917,7 +3931,10 @@ def _graph_update_command(args: list[str]) -> int:
     if "--root-task" in flags:
         kwargs["root_task_id"] = None if flags["--root-task"] in ("-", "none", "") else flags["--root-task"]
 
-    store = TaskGraphStore(providers=_configured_graph_providers())
+    store = TaskGraphStore(
+        providers=_configured_graph_providers(),
+        registry_path=_configured_graph_registry_path(),
+    )
     try:
         node = store.update_node(node_id, **kwargs)
     except GraphError as e:
@@ -4016,7 +4033,10 @@ def _graph_done_command(args: list[str]) -> int:
             None if flags["--pr-url"] in ("-", "none", "") else flags["--pr-url"]
         )
 
-    store = TaskGraphStore(providers=_configured_graph_providers())
+    store = TaskGraphStore(
+        providers=_configured_graph_providers(),
+        registry_path=_configured_graph_registry_path(),
+    )
     try:
         node = store.update_node(node_id, **kwargs)
     except GraphError as e:
@@ -4049,7 +4069,7 @@ def _graph_show_command(args: list[str]) -> int:
     task_category = flags.get("--category") or flags.get("--task-category")
     as_mermaid = bool(flags.get("--mermaid", False))
 
-    store = TaskGraphStore()
+    store = TaskGraphStore(registry_path=_configured_graph_registry_path())
     try:
         if as_mermaid:
             output = store.export_mermaid(
@@ -4077,7 +4097,7 @@ def _graph_history_command(args: list[str]) -> int:
         return 1
 
     node_id = args[0]
-    store = TaskGraphStore()
+    store = TaskGraphStore(registry_path=_configured_graph_registry_path())
     try:
         node = store.get_node(node_id)
         revisions = store.get_history(node_id)
@@ -4114,7 +4134,7 @@ def _graph_ready_command(args: list[str]) -> int:
         return 1
 
     task_category = flags.get("--category") or flags.get("--task-category")
-    store = TaskGraphStore()
+    store = TaskGraphStore(registry_path=_configured_graph_registry_path())
     try:
         ready = store.get_ready_nodes(
             project=flags.get("--project"),

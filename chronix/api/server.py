@@ -82,7 +82,11 @@ def make_handler(
 
     def _get_graph_store() -> TaskGraphStore:
         if store_holder["store"] is None:
-            store_holder["store"] = TaskGraphStore()
+            try:
+                registry_path = service._config().taxonomy.registry_path
+            except Exception:
+                registry_path = None
+            store_holder["store"] = TaskGraphStore(registry_path=registry_path)
         return store_holder["store"]
 
     class ChronixAPIHandler(BaseHTTPRequestHandler):
