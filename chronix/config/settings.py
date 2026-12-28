@@ -639,13 +639,27 @@ class ChronixConfig(BaseModel):
                         task_category=CATEGORY_NO_PROJECT,
                     ))
 
+        configured_file_paths: set[str] = set()
+        for ref in refs:
+            if ref.type == "local_files":
+                try:
+                    configured_file_paths.add(str(Path(ref.source_id).expanduser().resolve()))
+                except OSError:
+                    configured_file_paths.add(str(Path(ref.source_id).expanduser()))
+
         seen_non_dir: set[str] = set()
         for spec_name in taxonomy.non_dir_projects:
             if spec_name.lower() in configured_names_lower:
                 continue
             path = self.non_dir_file_path(spec_name)
             if path.is_file():
-                seen_non_dir.add(str(path))
+                try:
+                    resolved_spec = str(path.resolve())
+                except OSError:
+                    resolved_spec = str(path)
+                if resolved_spec in configured_file_paths:
+                    continue
+                seen_non_dir.add(resolved_spec)
                 refs.append(SourceRef(
                     type="local_files",
                     source_id=str(path),
@@ -658,7 +672,7 @@ class ChronixConfig(BaseModel):
         if non_dir_base.is_dir():
             for md_file in sorted(non_dir_base.glob("*.md")):
                 resolved_str = str(md_file.resolve())
-                if resolved_str in seen_non_dir:
+                if resolved_str in seen_non_dir or resolved_str in configured_file_paths:
                     continue
                 proj_name = md_file.stem
                 if proj_name.lower() in configured_names_lower:
@@ -670,14 +684,6 @@ class ChronixConfig(BaseModel):
                     priority=None,
                     task_category=CATEGORY_NON_DIRECTORY,
                 ))
-
-        configured_file_paths: set[str] = set()
-        for ref in refs:
-            if ref.type == "local_files":
-                try:
-                    configured_file_paths.add(str(Path(ref.source_id).expanduser().resolve()))
-                except OSError:
-                    configured_file_paths.add(str(Path(ref.source_id).expanduser()))
 
         sentinel = taxonomy.no_project.sentinel
         if self.taxonomy.enable_no_project and sentinel.lower() not in configured_names_lower:

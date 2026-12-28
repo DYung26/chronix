@@ -214,7 +214,7 @@ class ProjectTaxonomy:
 
     def is_no_project(self, project: Optional[str]) -> bool:
         """Return True if ``project`` is omitted or matches the no_project sentinel/aliases."""
-        if project is None:
+        if project is None or not project.strip():
             return True
         return project.strip().lower() in self._no_project_tokens()
 

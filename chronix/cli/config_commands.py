@@ -254,6 +254,13 @@ def config_add_project_command(args: list[str]) -> int:
     if create_doc or create_tab:
         from chronix.cli.commands import _context
         from chronix.core.project_creation import ProjectCreationError, create_project
+        from chronix.core.taxonomy import validate_task_category
+
+        try:
+            explicit_category = validate_task_category(category_raw)
+        except ValueError as e:
+            print_error(str(e))
+            return 1
 
         try:
             result = create_project(
@@ -268,6 +275,13 @@ def config_add_project_command(args: list[str]) -> int:
         except ProjectCreationError as e:
             print_error(str(e))
             return 1
+
+        if explicit_category is not None:
+            for proj in result.config.projects:
+                if proj.name == name:
+                    proj.category = explicit_category
+                    result.config.to_toml(config_path)
+                    break
 
         _context.config = result.config
         if result.mode == "tab":

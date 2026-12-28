@@ -259,7 +259,10 @@ def add_task(
     except ValueError as e:
         return validation_error(str(e))
 
-    source = _resolve_write_source(source_token, config, task_category=clean_category)
+    try:
+        source = _resolve_write_source(source_token, config, task_category=clean_category)
+    except ValueError as e:
+        return validation_error(str(e), field="task_category")
     if source is None:
         if source_token is not None:
             return not_found_error("source", source_token)
