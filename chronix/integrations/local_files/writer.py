@@ -6,6 +6,7 @@ from typing import Any
 
 from chronix.core.metadata import KEY_ID, KEY_REF, parse_metadata
 from chronix.core.models import Task, generate_task_id
+from chronix.core.todo import EXCLUDED_TAB_TITLES, TaskParser
 from chronix.core.writer import DuplicateRefError, NewTask, TaskNotFoundError, TaskUpdate, TaskWriter
 from chronix.integrations.google_docs.writer import _apply_update_to_task_line, format_task_line
 from chronix.integrations.local_files.parser import _CHECKBOX_PATTERN, _SECTION_PATTERN
@@ -123,14 +124,23 @@ def _check_duplicate_ref_in_lines(
     if not normalized:
         return
 
+    in_excluded_section = False
     for line in lines:
+        section_match = _SECTION_PATTERN.match(line.strip())
+        if section_match:
+            section_title = section_match.group(1).strip().lower()
+            in_excluded_section = section_title in EXCLUDED_TAB_TITLES
+            continue
+        if in_excluded_section:
+            continue
         checked_and_text = _try_split_checkbox_line(line)
         if checked_and_text is None:
             continue
         _, text = checked_and_text
-        if " ::: " not in text:
+        meta_match = TaskParser.METADATA_PATTERN.match(text)
+        if not meta_match:
             continue
-        title, meta_str = text.split(" ::: ", 1)
+        title, meta_str = meta_match.group(1), meta_match.group(2)
         meta = parse_metadata(meta_str)
         existing_ref = (meta.get(KEY_REF) or "").strip()
         existing_id = meta.get(KEY_ID)

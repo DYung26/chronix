@@ -471,6 +471,12 @@ def update_task(
     if pr_err is not None:
         return pr_err
 
+    ref_keys = [k for k in list(update.metadata.keys()) if k.strip().lower() == KEY_REF]
+    if ref_keys:
+        raw_ref = update.metadata[ref_keys[-1]]
+        for k in ref_keys:
+            del update.metadata[k]
+        update.metadata[KEY_REF] = raw_ref
     if KEY_REF in update.metadata:
         raw_ref = update.metadata[KEY_REF]
         normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""

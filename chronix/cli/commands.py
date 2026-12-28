@@ -2406,15 +2406,11 @@ def _find_duplicate_pr_url_task(
 
 
 def _ensure_full_context_for_ref_check(config) -> bool:
-    """Ensure every configured project is loaded in `_context.projects` before ref validation."""
-    configured_names = {p.name for p in config.projects if p.sources}
-    loaded_names = {p.project_context.project_id for p in _context.projects}
-    if configured_names and not configured_names.issubset(loaded_names):
-        rc = sync_command([])
-        loaded_names = {p.project_context.project_id for p in _context.projects}
-        if rc != 0 or not configured_names.issubset(loaded_names):
-            print_error("Cannot verify ref uniqueness because full project sync failed.")
-            return False
+    """Ensure every configured source is loaded in `_context.projects` before ref validation."""
+    err = _ensure_all_sources_loaded_for_pr_check(config)
+    if err is not None:
+        print_error("Cannot verify ref uniqueness because full project sync failed.")
+        return False
     return True
 
 

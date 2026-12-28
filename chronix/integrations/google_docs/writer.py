@@ -86,6 +86,7 @@ class GoogleDocsTaskWriter(TaskWriter):
             doc,
             task.ref or task.extra.get(KEY_REF),
             root_tab_id=self._root_tab_id,
+            project_tab=self._project_tab,
         )
 
         placeholder_index, placeholder_existed, tab_id, task_indent = self._find_insertion_point(doc, task.tab)
@@ -266,6 +267,7 @@ class GoogleDocsTaskWriter(TaskWriter):
             update.metadata.get(KEY_REF),
             exclude_task_id=task_id,
             root_tab_id=self._root_tab_id,
+            project_tab=self._project_tab,
         )
 
         requests = _build_update_requests(element, tab_id, update, self._tz, content, element_index)
