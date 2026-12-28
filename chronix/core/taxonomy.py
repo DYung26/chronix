@@ -286,11 +286,14 @@ class ProjectTaxonomy:
         *,
         base_dir: Optional[str | Path] = None,
     ) -> Path:
-        """Return the local markdown fallback path for a non-directory project."""
+        """Return a collision-free local markdown fallback path for a non-directory project."""
+        import hashlib
+
         spec = self.find_non_dir_project(project)
         canonical = spec.name if spec is not None else project.strip()
         slug = _safe_filename_slug(canonical)
-        return resolve_non_dir_base_dir(base_dir) / f"{slug}.md"
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:8]
+        return resolve_non_dir_base_dir(base_dir) / f"{slug}-{digest}.md"
 
     def no_project_local_file_path(self, *, override: Optional[str | Path] = None) -> Path:
         """Return the canonical local markdown file path for no_project tasks."""

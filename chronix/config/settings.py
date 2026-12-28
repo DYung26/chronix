@@ -837,8 +837,14 @@ class ChronixConfig(BaseModel):
             return None
 
         if taxonomy.is_no_project(token):
-            sentinel = taxonomy.no_project.sentinel
-            configured = self._find_project_case_insensitive(sentinel)
+            configured = next(
+                (
+                    p for p in self.projects
+                    if p.effective_category(taxonomy) == CATEGORY_NO_PROJECT
+                    or taxonomy.is_no_project(p.name)
+                ),
+                None,
+            )
             if configured is not None and configured.name != token:
                 return self.resolve_source(
                     configured.name,
@@ -850,7 +856,7 @@ class ChronixConfig(BaseModel):
             return SourceRef(
                 type="local_files",
                 source_id=str(self.no_project_file_path()),
-                project_name=sentinel,
+                project_name=taxonomy.no_project.sentinel,
                 priority=None,
                 task_category=CATEGORY_NO_PROJECT,
             )
