@@ -4,6 +4,8 @@ from datetime import datetime, timezone, timedelta, date, time
 from typing import Any, Optional
 from pathlib import Path
 import json
+import os
+import stat
 from zoneinfo import ZoneInfo
 
 from chronix.integrations.google_docs.client import GoogleDocsClient
@@ -3493,16 +3495,91 @@ def _configured_graph_providers():
         return None
 
 
+def _graph_ensure_root_command(args: list[str]) -> int:
+    from chronix.core.graph import GraphError, TaskGraphStore
+
+    usage = (
+        "Usage: graph ensure-root --root-task <task_id> --title <title> "
+        "--raw-prompt-file <path> [--project <project>] [--actor <actor>]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={"--root-task", "--title", "--raw-prompt-file", "--project", "--actor"},
+        )
+        if positionals:
+            raise ValueError("graph ensure-root does not accept positional arguments")
+        root_task_id = flags.get("--root-task")
+        title = flags.get("--title")
+        prompt_file = flags.get("--raw-prompt-file")
+        if not root_task_id or not title or not prompt_file:
+            raise ValueError("--root-task, --title, and --raw-prompt-file are required")
+        prompt_path = Path(prompt_file)
+        metadata = prompt_path.lstat()
+        if prompt_path.is_symlink() or not stat.S_ISREG(metadata.st_mode):
+            raise ValueError("raw prompt input must be a regular file, not a symlink")
+        if stat.S_IMODE(metadata.st_mode) & 0o077:
+            raise ValueError("raw prompt input file must be private (0600 or stricter)")
+        raw_prompt = prompt_path.read_text(encoding="utf-8")
+        node = TaskGraphStore(providers=_configured_graph_providers()).ensure_root_node(
+            root_task_id,
+            title,
+            project=flags.get("--project", ""),
+            raw_prompt=raw_prompt,
+            actor=flags.get("--actor", "maestro"),
+        )
+    except (OSError, ValueError, GraphError) as error:
+        print_error(str(error))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    console.print(json.dumps({"id": node["id"], "root_task_id": root_task_id, "raw_prompt_saved": True}))
+    return 0
+
+
+def _graph_prompt_command(args: list[str]) -> int:
+    from chronix.core.graph import GraphError, TaskGraphStore
+
+    usage = "Usage: graph prompt --root-task <task_id> --output-file <private_path>"
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={"--root-task", "--output-file"},
+        )
+        if positionals:
+            raise ValueError("graph prompt does not accept positional arguments")
+        root_task_id = flags.get("--root-task")
+        output_file = flags.get("--output-file")
+        if not root_task_id or not output_file:
+            raise ValueError("--root-task and --output-file are required")
+        raw_prompt = TaskGraphStore(providers=_configured_graph_providers()).get_raw_prompt_for_root_task(root_task_id)
+        if not raw_prompt:
+            raise ValueError("root task has no saved raw prompt")
+        output_path = Path(output_file)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            output.write(raw_prompt)
+    except (OSError, ValueError, GraphError) as error:
+        print_error(str(error))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+    console.print(json.dumps({"raw_prompt_written": True}))
+    return 0
+
+
 def _graph_add_command(args: list[str]) -> int:
     from chronix.core.graph import GraphError, TaskGraphStore
 
     usage = (
         "Usage: graph add <title> [--project <p>] [--parent <id>] "
         "[--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] "
-        "[--plan <text>] [--raw-prompt <text>] [--assignee <name>] "
+        "[--plan <text>] [--assignee <name>] "
         "[--delegation-mode <human|provider_agent|internal_subagent>] "
         "[--provider <name>] [--orchestration-id <id>] [--assigned-agent <agent>] "
-        "[--status <s>]"
+        "[--provider-id <id>] [--provider-session-id <id>] [--conversation-url <url>] "
+        "[--identity-discovery-method <method>] [--identity-match-score <0..1>] "
+        "[--identity-verified-at <ISO-8601>] [--status <s>]"
     )
     try:
         positionals, flags = _parse_graph_flags(
@@ -3514,7 +3591,6 @@ def _graph_add_command(args: list[str]) -> int:
                 "--depends",
                 "--root-task",
                 "--plan",
-                "--raw-prompt",
                 "--assignee",
                 "--delegation-mode",
                 "--provider",
@@ -3522,6 +3598,12 @@ def _graph_add_command(args: list[str]) -> int:
                 "--orchestration-id",
                 "--assigned-agent",
                 "--pr-url",
+                "--provider-id",
+                "--provider-session-id",
+                "--conversation-url",
+                "--identity-discovery-method",
+                "--identity-match-score",
+                "--identity-verified-at",
                 "--status",
                 "--actor",
                 "--reason",
@@ -3552,7 +3634,6 @@ def _graph_add_command(args: list[str]) -> int:
             depends_on=depends_on,
             root_task_id=flags.get("--root-task"),
             plan=flags.get("--plan", ""),
-            raw_prompt=flags.get("--raw-prompt", ""),
             status=flags.get("--status", "pending"),
             assignee=flags.get("--assignee"),
             delegation_mode=flags.get("--delegation-mode"),
@@ -3560,6 +3641,12 @@ def _graph_add_command(args: list[str]) -> int:
             orchestration_id=flags.get("--orchestration-id"),
             assigned_agent=flags.get("--assigned-agent"),
             pr_url=flags.get("--pr-url"),
+            provider_id=flags.get("--provider-id"),
+            provider_session_id=flags.get("--provider-session-id"),
+            conversation_url=flags.get("--conversation-url"),
+            identity_discovery_method=flags.get("--identity-discovery-method"),
+            identity_match_score=flags.get("--identity-match-score"),
+            identity_verified_at=flags.get("--identity-verified-at"),
             actor=flags.get("--actor", "user"),
             reason=flags.get("--reason", "created"),
         )
@@ -3572,14 +3659,16 @@ def _graph_add_command(args: list[str]) -> int:
 
 
 def _graph_update_command(args: list[str]) -> int:
-    from chronix.core.graph import GraphError, TaskGraphStore, _UNSET
+    from chronix.core.graph import _UNSET, GraphError, TaskGraphStore
 
     usage = (
         "Usage: graph update <id> [--title <t>] [--status <s>] [--plan <text>] "
         "[--parent <id>] [--assignee <name>] "
         "[--delegation-mode <human|provider_agent|internal_subagent>] "
         "[--provider <name>] [--orchestration-id <id>] [--assigned-agent <agent>] "
-        "[--project <p>] [--root-task <id>] [--reason <why>] [--notify]"
+        "[--provider-id <id>] [--provider-session-id <id>] [--conversation-url <url>] "
+        "[--identity-discovery-method <method>] [--identity-match-score <0..1>] "
+        "[--identity-verified-at <ISO-8601>] [--project <p>] [--root-task <id>] [--reason <why>] [--notify]"
     )
     try:
         positionals, flags = _parse_graph_flags(
@@ -3588,7 +3677,6 @@ def _graph_update_command(args: list[str]) -> int:
                 "--title",
                 "--status",
                 "--plan",
-                "--raw-prompt",
                 "--parent",
                 "--assignee",
                 "--delegation-mode",
@@ -3597,6 +3685,12 @@ def _graph_update_command(args: list[str]) -> int:
                 "--orchestration-id",
                 "--assigned-agent",
                 "--pr-url",
+                "--provider-id",
+                "--provider-session-id",
+                "--conversation-url",
+                "--identity-discovery-method",
+                "--identity-match-score",
+                "--identity-verified-at",
                 "--project",
                 "--root-task",
                 "--reason",
@@ -3625,8 +3719,6 @@ def _graph_update_command(args: list[str]) -> int:
         kwargs["status"] = flags["--status"]
     if "--plan" in flags:
         kwargs["plan"] = flags["--plan"]
-    if "--raw-prompt" in flags:
-        kwargs["raw_prompt"] = flags["--raw-prompt"]
     if "--parent" in flags:
         kwargs["parent_id"] = None if flags["--parent"] in ("-", "none", "") else flags["--parent"]
     if "--assignee" in flags:
@@ -3650,6 +3742,17 @@ def _graph_update_command(args: list[str]) -> int:
         kwargs["pr_url"] = (
             None if flags["--pr-url"] in ("-", "none", "") else flags["--pr-url"]
         )
+    for flag, field in (
+        ("--provider-id", "provider_id"),
+        ("--provider-session-id", "provider_session_id"),
+        ("--conversation-url", "conversation_url"),
+        ("--identity-discovery-method", "identity_discovery_method"),
+        ("--identity-verified-at", "identity_verified_at"),
+    ):
+        if flag in flags:
+            kwargs[field] = None if flags[flag] in ("-", "none", "") else flags[flag]
+    if "--identity-match-score" in flags:
+        kwargs["identity_match_score"] = flags["--identity-match-score"]
     if "--project" in flags:
         kwargs["project"] = flags["--project"]
     if "--root-task" in flags:
@@ -3882,6 +3985,8 @@ def graph_command(args: list[str]) -> int:
     """
     if not args or args[0] in ("-h", "--help", "help"):
         console.print("[bold]Usage:[/bold]")
+        console.print("  graph ensure-root --root-task <task_id> --title <title> --raw-prompt-file <private_path>")
+        console.print("  graph prompt --root-task <task_id> --output-file <private_path>")
         console.print("  graph add <title> [--project <p>] [--parent <id>] [--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] [--plan <text>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>]")
         console.print("  graph update <id> [--title <t>] [--status <s>] [--plan <text>] [--parent <id>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--reason <why>]")
         console.print("  graph done <id> [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--assignee <name>] [--reason <why>]")
@@ -3893,6 +3998,8 @@ def graph_command(args: list[str]) -> int:
     subcmd, rest = args[0], args[1:]
     handlers = {
         "add": _graph_add_command,
+        "ensure-root": _graph_ensure_root_command,
+        "prompt": _graph_prompt_command,
         "update": _graph_update_command,
         "done": _graph_done_command,
         "show": _graph_show_command,
@@ -3901,7 +4008,7 @@ def graph_command(args: list[str]) -> int:
     }
     handler = handlers.get(subcmd)
     if handler is None:
-        print_error(f"Unknown graph subcommand: '{subcmd}'. Expected: add, update, done, show, history, ready")
+        print_error(f"Unknown graph subcommand: '{subcmd}'. Expected: add, ensure-root, update, done, show, history, ready")
         return 1
     return handler(rest)
 

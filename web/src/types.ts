@@ -39,7 +39,6 @@ export interface GraphNode {
   discovered_from: string | null;
   title: string;
   plan: string;
-  raw_prompt?: string;
   status: GraphNodeStatus;
   assignee: string | null;
   delegation_mode: DelegationMode | null;

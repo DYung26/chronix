@@ -14,6 +14,22 @@ A task management CLI tool that syncs tasks from Google Docs and schedules them 
 - **Complete Timeline View**: See your full day including tasks, breaks, sleep, and empty time slots
 - **Task Management**: Track incomplete and completed tasks with detailed metadata
 
+## Provider conversation identity
+
+Chronix Task Graph nodes can persist a verified provider session reference alongside the task: `provider_id`, `provider_session_id`, `conversation_url`, `identity_discovery_method`, `identity_match_score`, and `identity_verified_at`. The graph validates supported ChatGPT and Claude conversation URLs, derives the provider/session ID from the URL, and rejects mismatches. Native CLI sessions can store the provider ID and native session ID without inventing a web URL.
+
+For prompt-based matching, record the similarity score only; never put the initiating prompt, transcript text, cookies, or auth headers in graph metadata. `identity_match_score` is valid only with `prompt_similarity`.
+
+Example:
+
+```bash
+chronix graph add "Resume provider conversation" \
+  --project maestro \
+  --conversation-url "https://chatgpt.com/c/CONVERSATION_ID" \
+  --identity-discovery-method prompt_similarity \
+  --identity-match-score 1.0
+```
+
 ## Desktop Widget
 
 Chronix includes a cross-platform desktop widget in [apps/widget](apps/widget). It provides the Tauri desktop application and native GNOME Shell and Quickshell integrations. See [apps/widget/README.md](apps/widget/README.md) for setup and development.

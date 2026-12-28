@@ -85,7 +85,6 @@ export function SubtaskDetailDrawer({
   const [editTitle, setEditTitle] = useState("");
   const [editStatus, setEditStatus] = useState<GraphNodeStatus>("pending");
   const [editPlan, setEditPlan] = useState("");
-  const [editRawPrompt, setEditRawPrompt] = useState("");
   const [editDelegationMode, setEditDelegationMode] = useState<"" | DelegationMode>("");
   const [editProvider, setEditProvider] = useState("");
   const [editOrchId, setEditOrchId] = useState("");
@@ -99,7 +98,6 @@ export function SubtaskDetailDrawer({
     setEditTitle(node.title);
     setEditStatus(node.status);
     setEditPlan(node.plan || "");
-    setEditRawPrompt(node.raw_prompt || "");
     setEditDelegationMode(node.delegation_mode || "");
     setEditProvider(node.orchestration_provider || "");
     setEditOrchId(node.orchestration_id || "");
@@ -170,7 +168,6 @@ export function SubtaskDetailDrawer({
         title: editTitle.trim(),
         status: editStatus,
         plan: editPlan,
-        raw_prompt: editRawPrompt,
         delegation_mode: editDelegationMode || null,
         orchestration_provider:
           editDelegationMode === "provider_agent" ? editProvider.trim() || null : null,
@@ -412,19 +409,7 @@ export function SubtaskDetailDrawer({
                 />
               </div>
 
-              <div>
-                <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
-                  Raw Prompt (optional)
-                </label>
-                <AutoResizeTextarea
-                  minRows={2}
-                  value={editRawPrompt}
-                  onChange={(e) => setEditRawPrompt(e.target.value)}
-                  placeholder="Original prompt context…"
-                  className="mt-1 w-full rounded-lg border px-3 py-2 text-xs leading-relaxed focus:outline-none"
-                  style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)" }}
-                />
-              </div>
+
 
               <div>
                 <label className="block font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
@@ -573,20 +558,6 @@ export function SubtaskDetailDrawer({
                   )}
                 </div>
               </div>
-
-              {node.raw_prompt?.trim() && (
-                <div className="space-y-1.5">
-                  <div className="font-mono-tabular text-[10px] font-semibold uppercase tracking-widest" style={{ color: "var(--ink-muted)" }}>
-                    Raw Prompt
-                  </div>
-                  <div
-                    className="whitespace-pre-wrap rounded-xl border p-3 text-xs leading-relaxed"
-                    style={{ backgroundColor: "var(--bg-elevated)", borderColor: "var(--border-subtle)" }}
-                  >
-                    {node.raw_prompt}
-                  </div>
-                </div>
-              )}
 
               {/* Dependencies & Edges */}
               <div className="space-y-1.5">

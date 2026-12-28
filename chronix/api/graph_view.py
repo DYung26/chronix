@@ -289,7 +289,6 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
             <input name="assigned_agent" placeholder="Assigned agent (e.g. task-planner-agent)" />
           </div>
           <textarea name="plan" rows="2" placeholder="Initial markdown plan..."></textarea>
-          <textarea name="raw_prompt" rows="2" placeholder="Raw human prompt (optional)..."></textarea>
           <button type="submit">Add Node</button>
         </form>
       </div>
@@ -306,8 +305,7 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
           <div class="meta-grid" id="detail-meta"></div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">Current Plan</div>
           <div class="plan-box" id="detail-plan"></div>
-          <div class="plan-box" id="detail-raw-prompt" style="display:none;margin-top:8px;"></div>
-        </div>
+            </div>
 
         <div class="card">
           <h3>Log Evolution Update</h3>
@@ -338,7 +336,6 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
             </div>
             <input name="title" id="upd-title" placeholder="Title" />
             <textarea name="plan" id="upd-plan" rows="3" placeholder="Updated plan..."></textarea>
-            <textarea name="raw_prompt" id="upd-raw-prompt" rows="2" placeholder="Raw human prompt..."></textarea>
             <input name="reason" id="upd-reason" placeholder="Reason for evolution (e.g. split after spike)" />
             <div style="display:flex;gap:8px;">
               <button type="submit">Save Update</button>
@@ -530,14 +527,6 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
         `<div>Root task: <strong>${node.root_task_id || "-"}</strong></div>`;
 
       el("detail-plan").textContent = node.plan || "(no plan yet)";
-      const rpBox = el("detail-raw-prompt");
-      if (node.raw_prompt) {
-        rpBox.style.display = "block";
-        rpBox.textContent = "Raw prompt:\\n" + node.raw_prompt;
-      } else {
-        rpBox.style.display = "none";
-        rpBox.textContent = "";
-      }
       el("upd-status").value = node.status;
       el("upd-title").value = node.title;
       el("upd-assignee").value = node.assignee || "";
@@ -546,8 +535,7 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       el("upd-orchestration-id").value = node.orchestration_id || "";
       el("upd-assigned-agent").value = node.assigned_agent || "";
       el("upd-plan").value = node.plan || "";
-      el("upd-raw-prompt").value = node.raw_prompt || "";
-      el("upd-reason").value = "";
+        el("upd-reason").value = "";
 
       const histEl = el("detail-history");
       histEl.innerHTML = "";
@@ -585,7 +573,6 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       orchestration_id: fd.get("orchestration_id").toString().trim() || null,
       assigned_agent: fd.get("assigned_agent").toString().trim() || null,
       plan: fd.get("plan").toString(),
-      raw_prompt: fd.get("raw_prompt").toString(),
     };
     try {
       const res = await api("/api/graph/nodes", {
@@ -614,7 +601,6 @@ GRAPH_VIEW_HTML = """<!DOCTYPE html>
       orchestration_id: el("upd-orchestration-id").value.trim() || null,
       assigned_agent: el("upd-assigned-agent").value.trim() || null,
       plan: el("upd-plan").value,
-      raw_prompt: el("upd-raw-prompt").value,
       reason: el("upd-reason").value.trim(),
     };
     try {

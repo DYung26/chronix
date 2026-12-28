@@ -18,12 +18,12 @@ from chronix.api.graph_view import GRAPH_VIEW_HTML
 from chronix.api.service import ActiveTaskProvider, create_payload
 from chronix.api.web_service import WebAppService
 from chronix.core.graph import (
+    _UNSET,
     CycleError,
     GraphError,
     InvalidValueError,
     NodeNotFoundError,
     TaskGraphStore,
-    _UNSET,
 )
 
 logger = logging.getLogger("chronix.api")
@@ -500,7 +500,6 @@ def make_handler(
                             depends_on=depends_on,
                             root_task_id=body.get("root_task_id") or None,
                             plan=body.get("plan") or "",
-                            raw_prompt=body.get("raw_prompt") or "",
                             status=body.get("status") or "pending",
                             assignee=body.get("assignee") or None,
                             delegation_mode=body.get("delegation_mode") or None,
@@ -508,6 +507,12 @@ def make_handler(
                             orchestration_id=body.get("orchestration_id") or None,
                             assigned_agent=body.get("assigned_agent") or None,
                             pr_url=body.get("pr_url") or None,
+                            provider_id=body.get("provider_id"),
+                            provider_session_id=body.get("provider_session_id"),
+                            conversation_url=body.get("conversation_url"),
+                            identity_discovery_method=body.get("identity_discovery_method"),
+                            identity_match_score=body.get("identity_match_score"),
+                            identity_verified_at=body.get("identity_verified_at"),
                             actor=body.get("actor") or "user",
                             reason=body.get("reason") or "created",
                             providers=_get_graph_providers(),
@@ -737,7 +742,6 @@ def make_handler(
                             node_id,
                             title=body["title"] if "title" in body else _UNSET,
                             plan=body["plan"] if "plan" in body else _UNSET,
-                            raw_prompt=body["raw_prompt"] if "raw_prompt" in body else _UNSET,
                             status=body["status"] if "status" in body else _UNSET,
                             parent_id=body["parent_id"] if "parent_id" in body else _UNSET,
                             assignee=body["assignee"] if "assignee" in body else _UNSET,
@@ -758,6 +762,12 @@ def make_handler(
                                 else _UNSET
                             ),
                             pr_url=body["pr_url"] if "pr_url" in body else _UNSET,
+                            provider_id=body["provider_id"] if "provider_id" in body else _UNSET,
+                            provider_session_id=body["provider_session_id"] if "provider_session_id" in body else _UNSET,
+                            conversation_url=body["conversation_url"] if "conversation_url" in body else _UNSET,
+                            identity_discovery_method=body["identity_discovery_method"] if "identity_discovery_method" in body else _UNSET,
+                            identity_match_score=body["identity_match_score"] if "identity_match_score" in body else _UNSET,
+                            identity_verified_at=body["identity_verified_at"] if "identity_verified_at" in body else _UNSET,
                             project=body["project"] if "project" in body else _UNSET,
                             root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
                             reason=body.get("reason") or "",

@@ -17,8 +17,8 @@ from chronix.api.server import make_handler
 from chronix.cli.app import ChronixShell
 from chronix.cli.commands import graph_command
 from chronix.core.graph import (
-    CycleError,
     GRAPH_DB_ENV_VAR,
+    CycleError,
     InvalidValueError,
     NodeNotFoundError,
     TaskGraphStore,
@@ -113,6 +113,44 @@ def test_recursive_subtasks_and_progress_rollups(tmp_path: Path):
 # ---------------------------------------------------------------------------
 # 2. Edges (`discovered_from`, `depends_on`, `blocks`) & cycle rejection
 # ---------------------------------------------------------------------------
+
+
+def test_ensure_root_node_records_raw_prompt_once_and_refuses_overwrite(tmp_path: Path):
+    store = TaskGraphStore(tmp_path / "graph.db")
+    root = store.create_node(
+        "Existing orchestration",
+        project="maestro",
+        root_task_id="chronix-task-1",
+    )
+    raw_prompt = "  Preserve this prompt exactly.\n\nDo not trim it.  "
+
+    ensured = store.ensure_root_node(
+        "chronix-task-1",
+        "Existing orchestration",
+        project="maestro",
+        raw_prompt=raw_prompt,
+    )
+    assert ensured["id"] == root["id"]
+    assert "raw_prompt" not in ensured
+    assert store.get_raw_prompt_for_root_task("chronix-task-1") == raw_prompt
+
+    repeated = store.ensure_root_node(
+        "chronix-task-1",
+        "Existing orchestration",
+        project="maestro",
+        raw_prompt=raw_prompt,
+    )
+    assert repeated["id"] == root["id"]
+    assert "raw_prompt" not in repeated
+    assert store.get_raw_prompt_for_root_task("chronix-task-1") == raw_prompt
+
+    with pytest.raises(InvalidValueError, match="different raw prompt"):
+        store.ensure_root_node(
+            "chronix-task-1",
+            "Existing orchestration",
+            project="maestro",
+            raw_prompt="A different prompt",
+        )
 
 
 def test_edges_and_cycle_detection(tmp_path: Path):
@@ -426,6 +464,143 @@ def test_mcp_graph_tools(tmp_path: Path, monkeypatch):
     assert missing["error"] == "node_not_found"
 
 
+def test_provider_conversation_identity_persists_and_validates(tmp_path: Path):
+    store = TaskGraphStore(tmp_path / "identity_graph.db")
+    conversation_url = "https://chatgpt.com/g/g-p-maestro/c/6b2e7a8c-ed8c-83ea-a382-f1c6272060ba"
+
+    node = store.create_node(
+        "Recover provider conversation",
+        project="maestro",
+        conversation_url=conversation_url,
+        identity_discovery_method="prompt_similarity",
+        identity_match_score=1.0,
+    )
+
+    assert node["provider_id"] == "chatgpt"
+    assert node["provider_session_id"] == "6b2e7a8c-ed8c-83ea-a382-f1c6272060ba"
+    assert node["conversation_url"] == conversation_url
+    assert node["identity_discovery_method"] == "prompt_similarity"
+    assert node["identity_match_score"] == 1.0
+    assert node["identity_verified_at"]
+
+    updated = store.update_node(
+        node["id"],
+        identity_match_score=0.99,
+        reason="refined prompt match confidence",
+    )
+    assert updated["identity_match_score"] == 0.99
+    active_url = store.update_node(
+        node["id"],
+        identity_discovery_method="active_browser_url",
+        reason="browser URL independently verified",
+    )
+    assert active_url["identity_match_score"] is None
+    assert store.get_history(node["id"])[-2]["changes"]["identity_match_score"] == {
+        "from": 1.0,
+        "to": 0.99,
+    }
+
+    with pytest.raises(InvalidValueError, match="does not match"):
+        store.create_node(
+            "Mismatched provider session",
+            provider_session_id="wrong-id",
+            conversation_url=conversation_url,
+        )
+    with pytest.raises(InvalidValueError, match="clean HTTPS"):
+        store.create_node(
+            "URL containing a token",
+            conversation_url=conversation_url + "?token=secret",
+        )
+    with pytest.raises(InvalidValueError, match="requires a conversation URL and score"):
+        store.create_node(
+            "Prompt match without score",
+            conversation_url=conversation_url,
+            identity_discovery_method="prompt_similarity",
+        )
+
+    native = store.create_node(
+        "Provider-native CLI session",
+        provider_id="opencode",
+        provider_session_id="opencode-session-99",
+    )
+    assert native["provider_id"] == "opencode"
+    assert native["provider_session_id"] == "opencode-session-99"
+    assert native["identity_discovery_method"] == "provider_native"
+    assert native["conversation_url"] is None
+
+
+def test_provider_conversation_identity_is_available_through_cli_mcp_and_api(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setenv(GRAPH_DB_ENV_VAR, str(tmp_path / "identity_integrations.db"))
+    conversation_url = "https://claude.ai/chat/claude-session-123"
+
+    assert graph_command(
+        [
+            "add",
+            "CLI identity task",
+            "--project",
+            "maestro",
+            "--conversation-url",
+            conversation_url,
+            "--identity-discovery-method",
+            "active_browser_url",
+        ]
+    ) == 0
+    cli_node = TaskGraphStore().get_graph(project="maestro")["nodes"][0]
+    assert cli_node["provider_id"] == "claude"
+    assert cli_node["provider_session_id"] == "claude-session-123"
+    assert graph_command(
+        [
+            "update",
+            cli_node["id"],
+            "--identity-discovery-method",
+            "prompt_similarity",
+            "--identity-match-score",
+            "0.98",
+        ]
+    ) == 0
+    assert TaskGraphStore().get_node(cli_node["id"])["identity_match_score"] == 0.98
+
+    mcp_result = tools_graph.graph_add_node(
+        "MCP identity task",
+        project="maestro",
+        conversation_url=conversation_url,
+        identity_discovery_method="prompt_similarity",
+        identity_match_score=1.0,
+    )
+    assert mcp_result["ok"] is True
+    mcp_node_id = mcp_result["node"]["id"]
+    mcp_updated = tools_graph.graph_update_node(
+        mcp_node_id,
+        identity_match_score=0.97,
+        reason="score verified through MCP",
+    )
+    assert mcp_updated["node"]["identity_match_score"] == 0.97
+
+    api_store = TaskGraphStore(tmp_path / "identity_api.db")
+    with _graph_api_server(api_store) as base_url:
+        status, created = _http_json(
+            f"{base_url}/api/graph/nodes",
+            method="POST",
+            body={
+                "title": "API identity task",
+                "conversation_url": conversation_url,
+                "identity_discovery_method": "prompt_similarity",
+                "identity_match_score": 0.98,
+            },
+        )
+        assert status == 201
+        api_node_id = created["node"]["id"]
+        assert created["node"]["provider_session_id"] == "claude-session-123"
+        _, updated = _http_json(
+            f"{base_url}/api/graph/nodes/{api_node_id}",
+            method="PATCH",
+            body={"identity_match_score": 0.96},
+        )
+        assert updated["node"]["identity_match_score"] == 0.96
+
+
 # ---------------------------------------------------------------------------
 # 8. HTTP REST API + Interactive HTML viewer
 # ---------------------------------------------------------------------------
@@ -527,10 +702,17 @@ def test_raw_prompt_and_cross_project_tree_rendering(tmp_path) -> None:
     goal = store.create_node(
         "Make agent orchestration work",
         project="",
-        raw_prompt=rant,
         plan="Coordinate chronix + maestro changes",
+        root_task_id="D1s7EAI1",
     )
-    assert goal["raw_prompt"] == rant
+    goal = store.ensure_root_node(
+        "D1s7EAI1",
+        "Make agent orchestration work",
+        project="",
+        raw_prompt=rant,
+    )
+    assert "raw_prompt" not in goal
+    assert store.get_raw_prompt_for_root_task("D1s7EAI1") == rant
 
     chronix_node = store.create_node(
         "Store raw_prompt and cross-project tree",
@@ -555,6 +737,7 @@ def test_raw_prompt_and_cross_project_tree_rendering(tmp_path) -> None:
     assert "<maestro> (task:XRxv3BpP) Add task-intake-agent" in tree
     assert sub_node["id"] in tree
 
-    updated = store.update_node(goal["id"], raw_prompt=rant + " v2", reason="refined prompt")
-    assert updated["raw_prompt"] == rant + " v2"
-    assert updated["version"] == 2
+    assert goal["version"] == 2
+    with pytest.raises(TypeError):
+        store.update_node(goal["id"], raw_prompt=rant + " v2", reason="refined prompt")
+    assert store.get_raw_prompt_for_root_task("D1s7EAI1") == rant

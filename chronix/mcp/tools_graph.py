@@ -35,7 +35,6 @@ def graph_add_node(
     depends_on: Optional[list[str]] = None,
     root_task_id: Optional[str] = None,
     plan: str = "",
-    raw_prompt: str = "",
     status: str = "pending",
     assignee: Optional[str] = None,
     delegation_mode: Optional[str] = None,
@@ -43,6 +42,12 @@ def graph_add_node(
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
     pr_url: Optional[str] = None,
+    provider_id: str | None = None,
+    provider_session_id: str | None = None,
+    conversation_url: str | None = None,
+    identity_discovery_method: str | None = None,
+    identity_match_score: float | None = None,
+    identity_verified_at: str | None = None,
     actor: str = "agent",
     reason: str = "created",
 ) -> dict[str, Any]:
@@ -64,7 +69,6 @@ def graph_add_node(
             depends_on=depends_on,
             root_task_id=root_task_id,
             plan=plan,
-            raw_prompt=raw_prompt,
             status=status,
             assignee=assignee,
             delegation_mode=delegation_mode,
@@ -72,6 +76,12 @@ def graph_add_node(
             orchestration_id=orchestration_id,
             assigned_agent=assigned_agent,
             pr_url=pr_url,
+            provider_id=provider_id,
+            provider_session_id=provider_session_id,
+            conversation_url=conversation_url,
+            identity_discovery_method=identity_discovery_method,
+            identity_match_score=identity_match_score,
+            identity_verified_at=identity_verified_at,
             actor=actor,
             reason=reason,
         )
@@ -91,7 +101,6 @@ def graph_update_node(
     title: Optional[str] = None,
     status: Optional[str] = None,
     plan: Optional[str] = None,
-    raw_prompt: Optional[str] = None,
     parent_id: Optional[str] = None,
     assignee: Optional[str] = None,
     delegation_mode: Optional[str] = None,
@@ -99,6 +108,12 @@ def graph_update_node(
     orchestration_id: Optional[str] = None,
     assigned_agent: Optional[str] = None,
     pr_url: Optional[str] = None,
+    provider_id: str | None = None,
+    provider_session_id: str | None = None,
+    conversation_url: str | None = None,
+    identity_discovery_method: str | None = None,
+    identity_match_score: float | None = None,
+    identity_verified_at: str | None = None,
     project: Optional[str] = None,
     root_task_id: Optional[str] = None,
     reason: str = "",
@@ -119,8 +134,6 @@ def graph_update_node(
         kwargs["status"] = status
     if plan is not None:
         kwargs["plan"] = plan
-    if raw_prompt is not None:
-        kwargs["raw_prompt"] = raw_prompt
     if parent_id is not None:
         kwargs["parent_id"] = None if parent_id == "" else parent_id
     if assignee is not None:
@@ -135,6 +148,17 @@ def graph_update_node(
         kwargs["assigned_agent"] = None if assigned_agent == "" else assigned_agent
     if pr_url is not None:
         kwargs["pr_url"] = None if pr_url in ("", "-") else pr_url
+    for field, value in (
+        ("provider_id", provider_id),
+        ("provider_session_id", provider_session_id),
+        ("conversation_url", conversation_url),
+        ("identity_discovery_method", identity_discovery_method),
+        ("identity_verified_at", identity_verified_at),
+    ):
+        if value is not None:
+            kwargs[field] = value or None
+    if identity_match_score is not None:
+        kwargs["identity_match_score"] = identity_match_score
     if project is not None:
         kwargs["project"] = project
     if root_task_id is not None:

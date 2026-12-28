@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Iterator, Optional
+from urllib.parse import urlsplit
 
 from chronix.core.delegation import (
     classify_legacy_assignee,
@@ -47,7 +49,6 @@ VALID_EDGE_KINDS = (
 TRACKED_FIELDS = (
     "title",
     "plan",
-    "raw_prompt",
     "status",
     "parent_id",
     "assignee",
@@ -56,6 +57,12 @@ TRACKED_FIELDS = (
     "orchestration_id",
     "assigned_agent",
     "pr_url",
+    "provider_id",
+    "provider_session_id",
+    "conversation_url",
+    "identity_discovery_method",
+    "identity_match_score",
+    "identity_verified_at",
     "project",
     "root_task_id",
 )
@@ -179,6 +186,12 @@ class TaskGraphStore:
                     orchestration_id TEXT,
                     assigned_agent TEXT,
                     pr_url TEXT,
+                    provider_id TEXT,
+                    provider_session_id TEXT,
+                    conversation_url TEXT,
+                    identity_discovery_method TEXT,
+                    identity_match_score REAL,
+                    identity_verified_at TEXT,
                     version INTEGER NOT NULL DEFAULT 1,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -230,9 +243,16 @@ class TaskGraphStore:
                 "orchestration_id",
                 "assigned_agent",
                 "pr_url",
+                "provider_id",
+                "provider_session_id",
+                "conversation_url",
+                "identity_discovery_method",
+                "identity_verified_at",
             ):
                 if col_name not in cols:
                     conn.execute(f"ALTER TABLE nodes ADD COLUMN {col_name} TEXT")
+            if "identity_match_score" not in cols:
+                conn.execute("ALTER TABLE nodes ADD COLUMN identity_match_score REAL")
             conn.execute(
                 """
                 CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_pr_url_unique
@@ -345,6 +365,127 @@ class TaskGraphStore:
         return migrated
 
     @staticmethod
+    def _normalize_conversation_identity(
+        *,
+        provider_id: Optional[str],
+        provider_session_id: Optional[str],
+        conversation_url: Optional[str],
+        identity_discovery_method: Optional[str],
+        identity_match_score: Optional[float],
+        identity_verified_at: Optional[str],
+    ) -> dict[str, Any]:
+        clean_url = conversation_url.strip() if conversation_url else None
+        clean_provider = provider_id.strip().lower() if provider_id else None
+        clean_session_id = provider_session_id.strip() if provider_session_id else None
+        clean_method = identity_discovery_method.strip() if identity_discovery_method else None
+        clean_verified_at = identity_verified_at.strip() if identity_verified_at else None
+        allowed_methods = {
+            None,
+            "prompt_similarity",
+            "provider_native",
+            "active_browser_url",
+            "manual_verified",
+        }
+        if clean_method not in allowed_methods:
+            raise InvalidValueError("identity_discovery_method is not supported.")
+
+        if clean_url:
+            if len(clean_url) > 2048:
+                raise InvalidValueError("conversation_url must not exceed 2048 characters.")
+            parsed = urlsplit(clean_url)
+            if (
+                len(clean_url) > 2048
+                or parsed.scheme != "https"
+                or parsed.port not in {None, 443}
+                or parsed.query
+                or parsed.fragment
+                or parsed.username
+                or parsed.password
+            ):
+                raise InvalidValueError("conversation_url must be a clean HTTPS provider conversation URL.")
+
+            path_parts = [part for part in parsed.path.split("/") if part]
+            if parsed.hostname in {"chatgpt.com", "www.chatgpt.com"}:
+                if len(path_parts) == 2 and path_parts[0] == "c":
+                    derived_provider, derived_session_id = "chatgpt", path_parts[1]
+                elif len(path_parts) == 4 and path_parts[0] == "g" and path_parts[2] == "c":
+                    derived_provider, derived_session_id = "chatgpt", path_parts[3]
+                else:
+                    raise InvalidValueError("conversation_url does not identify a ChatGPT conversation.")
+            elif parsed.hostname in {"claude.ai", "www.claude.ai"} and len(path_parts) == 2 and path_parts[0] == "chat":
+                derived_provider, derived_session_id = "claude", path_parts[1]
+            else:
+                raise InvalidValueError("conversation_url must identify a ChatGPT or Claude conversation.")
+
+            if clean_provider and clean_provider != derived_provider:
+                raise InvalidValueError("provider_id does not match conversation_url.")
+            if clean_session_id and clean_session_id != derived_session_id:
+                raise InvalidValueError("provider_session_id does not match conversation_url.")
+            if (
+                len(derived_session_id) > 256
+                or re.search(r"[\x00-\x1f\x7f]", derived_session_id)
+            ):
+                raise InvalidValueError("conversation_url contains an invalid provider session ID.")
+            clean_provider = derived_provider
+            clean_session_id = derived_session_id
+        elif clean_provider or clean_session_id:
+            if not clean_provider or not clean_session_id:
+                raise InvalidValueError("provider_id and provider_session_id must be supplied together without a URL.")
+            if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", clean_provider):
+                raise InvalidValueError("provider_id must be a lowercase provider slug.")
+            if len(clean_session_id) > 256:
+                raise InvalidValueError("provider_session_id must not exceed 256 characters.")
+            if len(clean_session_id) > 256 or re.search(r"[\x00-\x1f\x7f]", clean_session_id):
+                raise InvalidValueError("provider_session_id must be at most 256 characters and contain no control characters.")
+            if clean_method == "prompt_similarity" or clean_method == "active_browser_url":
+                raise InvalidValueError(f"{clean_method} identity requires a conversation_url.")
+            if clean_method is None:
+                clean_method = "provider_native"
+        elif any((clean_method, clean_verified_at)) or identity_match_score is not None:
+            raise InvalidValueError("Provider identity verification metadata requires a provider session identity.")
+        else:
+            return {
+                "provider_id": None,
+                "provider_session_id": None,
+                "conversation_url": None,
+                "identity_discovery_method": None,
+                "identity_match_score": None,
+                "identity_verified_at": None,
+            }
+
+        if identity_match_score is not None:
+            try:
+                if isinstance(identity_match_score, bool):
+                    raise ValueError
+                identity_match_score = float(identity_match_score)
+            except (TypeError, ValueError) as exc:
+                raise InvalidValueError("identity_match_score must be a number between 0 and 1.") from exc
+            if not 0.0 <= identity_match_score <= 1.0:
+                raise InvalidValueError("identity_match_score must be between 0 and 1.")
+        if clean_method == "prompt_similarity" and (not clean_url or identity_match_score is None):
+            raise InvalidValueError("prompt_similarity identity requires a conversation URL and score.")
+        if identity_match_score is not None and clean_method != "prompt_similarity":
+            raise InvalidValueError("identity_match_score is only valid with prompt_similarity.")
+        if clean_verified_at:
+            try:
+                parsed_verified_at = datetime.fromisoformat(clean_verified_at.replace("Z", "+00:00"))
+                if parsed_verified_at.tzinfo is None:
+                    raise ValueError("timezone is required")
+            except ValueError as exc:
+                raise InvalidValueError("identity_verified_at must be a timezone-aware ISO-8601 timestamp.") from exc
+        else:
+            clean_verified_at = _utc_now_iso()
+
+        return {
+            "provider_id": clean_provider,
+            "provider_session_id": clean_session_id,
+            "conversation_url": clean_url,
+            "identity_discovery_method": clean_method or ("manual_verified" if clean_url else "provider_native"),
+            "identity_match_score": identity_match_score,
+            "identity_verified_at": clean_verified_at,
+        }
+
+    @staticmethod
     def _row_to_node(row: sqlite3.Row) -> dict[str, Any]:
         keys = row.keys()
         return {
@@ -355,7 +496,6 @@ class TaskGraphStore:
             "discovered_from": row["discovered_from"],
             "title": row["title"],
             "plan": row["plan"],
-            "raw_prompt": row["raw_prompt"] if "raw_prompt" in keys else "",
             "status": row["status"],
             "assignee": row["assignee"],
             "delegation_mode": row["delegation_mode"] if "delegation_mode" in keys else None,
@@ -365,6 +505,12 @@ class TaskGraphStore:
             "orchestration_id": row["orchestration_id"] if "orchestration_id" in keys else None,
             "assigned_agent": row["assigned_agent"] if "assigned_agent" in keys else None,
             "pr_url": row["pr_url"] if "pr_url" in keys else None,
+            "provider_id": row["provider_id"] if "provider_id" in keys else None,
+            "provider_session_id": row["provider_session_id"] if "provider_session_id" in keys else None,
+            "conversation_url": row["conversation_url"] if "conversation_url" in keys else None,
+            "identity_discovery_method": row["identity_discovery_method"] if "identity_discovery_method" in keys else None,
+            "identity_match_score": row["identity_match_score"] if "identity_match_score" in keys else None,
+            "identity_verified_at": row["identity_verified_at"] if "identity_verified_at" in keys else None,
             "version": int(row["version"]),
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -488,6 +634,90 @@ class TaskGraphStore:
             seen.add(current)
             stack.extend(wait_graph.get(current, ()))
 
+    def ensure_root_node(
+        self,
+        root_task_id: str,
+        title: str,
+        *,
+        project: str = "",
+        raw_prompt: str,
+        actor: str = "maestro",
+    ) -> dict[str, Any]:
+        """Ensure a Chronix root graph node exists and capture its original prompt once."""
+        clean_root_task_id = root_task_id.strip()
+        clean_title = title.strip()
+        clean_prompt = raw_prompt
+        if not clean_root_task_id:
+            raise InvalidValueError("root_task_id must not be empty.")
+        if not clean_title:
+            raise InvalidValueError("Root task title must not be empty.")
+        if not clean_prompt.strip():
+            raise InvalidValueError("raw_prompt must not be empty.")
+        if len(clean_prompt) > 200_000:
+            raise InvalidValueError("raw_prompt must not exceed 200000 characters.")
+
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, raw_prompt FROM nodes WHERE root_task_id = ? AND parent_id IS NULL ORDER BY created_at",
+                (clean_root_task_id,),
+            ).fetchall()
+        if len(rows) > 1:
+            raise InvalidValueError(
+                f"Root task '{clean_root_task_id}' has multiple root graph nodes; refusing to choose one."
+            )
+        if rows:
+            node_id = rows[0]["id"]
+            existing_prompt = rows[0]["raw_prompt"] or ""
+            if existing_prompt and existing_prompt != clean_prompt:
+                raise InvalidValueError(
+                    f"Root task '{clean_root_task_id}' already has a different raw prompt; refusing to overwrite it."
+                )
+            if existing_prompt:
+                existing_node = self.get_node(node_id)
+                if existing_node is None:
+                    raise NodeNotFoundError(f"Root graph node '{node_id}' disappeared during prompt intake.")
+                return existing_node
+            self._set_raw_prompt(node_id, clean_prompt)
+            existing_node = self.get_node(node_id)
+            if existing_node is None:
+                raise NodeNotFoundError(f"Root graph node '{node_id}' disappeared during prompt intake.")
+            return existing_node
+
+        return self.create_node(
+            clean_title,
+            project=project,
+            root_task_id=clean_root_task_id,
+            raw_prompt=clean_prompt,
+            status="pending",
+            actor=actor,
+            reason="orchestration prompt intake",
+        )
+
+    def get_raw_prompt_for_root_task(self, root_task_id: str) -> str:
+        clean_root_task_id = root_task_id.strip()
+        if not clean_root_task_id:
+            raise InvalidValueError("root_task_id must not be empty.")
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT raw_prompt FROM nodes WHERE root_task_id = ? AND parent_id IS NULL ORDER BY created_at",
+                (clean_root_task_id,),
+            ).fetchall()
+        if len(rows) != 1:
+            if not rows:
+                raise NodeNotFoundError(f"No root graph node found for task '{clean_root_task_id}'.")
+            raise InvalidValueError(f"Root task '{clean_root_task_id}' has multiple root graph nodes.")
+        return rows[0]["raw_prompt"] or ""
+
+    def _set_raw_prompt(self, node_id: str, raw_prompt: str) -> None:
+        with self._connect() as conn:
+            cursor = conn.execute(
+                "UPDATE nodes SET raw_prompt = ?, updated_at = ?, version = version + 1 WHERE id = ?",
+                (raw_prompt, _utc_now(), node_id),
+            )
+            if cursor.rowcount != 1:
+                raise NodeNotFoundError(f"Graph node '{node_id}' was not found.")
+            conn.commit()
+
     def create_node(
         self,
         title: str,
@@ -506,6 +736,12 @@ class TaskGraphStore:
         orchestration_id: Optional[str] = None,
         assigned_agent: Optional[str] = None,
         pr_url: Optional[str] = None,
+        provider_id: str | None = None,
+        provider_session_id: str | None = None,
+        conversation_url: str | None = None,
+        identity_discovery_method: str | None = None,
+        identity_match_score: float | None = None,
+        identity_verified_at: str | None = None,
         actor: str = "user",
         reason: str = "created",
         node_id: Optional[str] = None,
@@ -552,6 +788,14 @@ class TaskGraphStore:
             clean_pr_url = normalize_pr_url(pr_url)
         except ValueError as exc:
             raise InvalidValueError(str(exc)) from exc
+        identity_fields = self._normalize_conversation_identity(
+            provider_id=provider_id,
+            provider_session_id=provider_session_id,
+            conversation_url=conversation_url,
+            identity_discovery_method=identity_discovery_method,
+            identity_match_score=identity_match_score,
+            identity_verified_at=identity_verified_at,
+        )
 
         now = _utc_now_iso()
         deps = [d.strip() for d in (depends_on or []) if d and d.strip()]
@@ -593,9 +837,10 @@ class TaskGraphStore:
                         id, project, root_task_id, parent_id, discovered_from,
                         title, plan, raw_prompt, status, assignee,
                         delegation_mode, orchestration_provider, orchestration_id, assigned_agent,
-                        pr_url,
+                        pr_url, provider_id, provider_session_id, conversation_url,
+                        identity_discovery_method, identity_match_score, identity_verified_at,
                         version, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
                     """,
                     (
                         nid,
@@ -613,6 +858,12 @@ class TaskGraphStore:
                         clean_orch_id,
                         clean_agent,
                         clean_pr_url,
+                        identity_fields["provider_id"],
+                        identity_fields["provider_session_id"],
+                        identity_fields["conversation_url"],
+                        identity_fields["identity_discovery_method"],
+                        identity_fields["identity_match_score"],
+                        identity_fields["identity_verified_at"],
                         now,
                         now,
                     ),
@@ -671,7 +922,6 @@ class TaskGraphStore:
         *,
         title: str | _UnsetType = _UNSET,
         plan: str | _UnsetType = _UNSET,
-        raw_prompt: str | _UnsetType = _UNSET,
         status: str | _UnsetType = _UNSET,
         parent_id: Optional[str] | _UnsetType = _UNSET,
         assignee: Optional[str] | _UnsetType = _UNSET,
@@ -680,6 +930,12 @@ class TaskGraphStore:
         orchestration_id: Optional[str] | _UnsetType = _UNSET,
         assigned_agent: Optional[str] | _UnsetType = _UNSET,
         pr_url: Optional[str] | _UnsetType = _UNSET,
+        provider_id: str | None | _UnsetType = _UNSET,
+        provider_session_id: str | None | _UnsetType = _UNSET,
+        conversation_url: str | None | _UnsetType = _UNSET,
+        identity_discovery_method: str | None | _UnsetType = _UNSET,
+        identity_match_score: float | None | _UnsetType = _UNSET,
+        identity_verified_at: str | None | _UnsetType = _UNSET,
         project: str | _UnsetType = _UNSET,
         root_task_id: Optional[str] | _UnsetType = _UNSET,
         reason: str = "",
@@ -698,8 +954,6 @@ class TaskGraphStore:
                 proposed["title"] = clean_title
             if not isinstance(plan, _UnsetType):
                 proposed["plan"] = plan if plan is not None else ""
-            if not isinstance(raw_prompt, _UnsetType):
-                proposed["raw_prompt"] = raw_prompt if raw_prompt is not None else ""
             if not isinstance(status, _UnsetType):
                 self._validate_status(status)
                 proposed["status"] = status
@@ -719,6 +973,34 @@ class TaskGraphStore:
                     raise InvalidValueError(str(exc)) from exc
                 self._validate_unique_pr_url(conn, clean_pr_url, exclude_node_id=node_id)
                 proposed["pr_url"] = clean_pr_url
+
+            identity_arguments = {
+                "provider_id": provider_id,
+                "provider_session_id": provider_session_id,
+                "conversation_url": conversation_url,
+                "identity_discovery_method": identity_discovery_method,
+                "identity_match_score": identity_match_score,
+                "identity_verified_at": identity_verified_at,
+            }
+            if any(not isinstance(value, _UnsetType) for value in identity_arguments.values()):
+                current_identity = {
+                    key: current[key]
+                    for key in identity_arguments
+                }
+                current_identity.update(
+                    {
+                        key: value
+                        for key, value in identity_arguments.items()
+                        if not isinstance(value, _UnsetType)
+                    }
+                )
+                if (
+                    not isinstance(identity_discovery_method, _UnsetType)
+                    and identity_discovery_method != "prompt_similarity"
+                    and isinstance(identity_match_score, _UnsetType)
+                ):
+                    current_identity["identity_match_score"] = None
+                proposed.update(self._normalize_conversation_identity(**current_identity))
 
             # Compute resulting delegation fields (clearing provider/orch_id if
             # explicitly switching away from provider_agent to human/internal_subagent
@@ -824,7 +1106,6 @@ class TaskGraphStore:
                     UPDATE nodes
                     SET title = ?,
                         plan = ?,
-                        raw_prompt = ?,
                         status = ?,
                         parent_id = ?,
                         assignee = ?,
@@ -833,6 +1114,12 @@ class TaskGraphStore:
                         orchestration_id = ?,
                         assigned_agent = ?,
                         pr_url = ?,
+                        provider_id = ?,
+                        provider_session_id = ?,
+                        conversation_url = ?,
+                        identity_discovery_method = ?,
+                        identity_match_score = ?,
+                        identity_verified_at = ?,
                         project = ?,
                         root_task_id = ?,
                         version = ?,
@@ -842,7 +1129,6 @@ class TaskGraphStore:
                     (
                         updated_values["title"],
                         updated_values["plan"],
-                        updated_values["raw_prompt"],
                         updated_values["status"],
                         updated_values["parent_id"],
                         updated_values["assignee"],
@@ -851,6 +1137,12 @@ class TaskGraphStore:
                         updated_values["orchestration_id"],
                         updated_values["assigned_agent"],
                         updated_values["pr_url"],
+                        updated_values["provider_id"],
+                        updated_values["provider_session_id"],
+                        updated_values["conversation_url"],
+                        updated_values["identity_discovery_method"],
+                        updated_values["identity_match_score"],
+                        updated_values["identity_verified_at"],
                         updated_values["project"],
                         updated_values["root_task_id"],
                         next_version,
