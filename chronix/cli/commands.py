@@ -2422,10 +2422,15 @@ def _validate_unique_ref_for_cli(
     *,
     exclude_task_id: Optional[str] = None,
 ) -> bool:
-    """Validate that ref_value is globally unique across all configured projects."""
+    """Validate that ref_value is valid and globally unique across all configured projects."""
     normalized = (ref_value or "").strip()
     if not normalized:
         return True
+    if any(ch in normalized for ch in (";", "=", "\n", "\r")):
+        print_error(
+            f"Invalid ref '{normalized}': ref must not contain ';', '=', or newline characters."
+        )
+        return False
     if not _ensure_full_context_for_ref_check(config):
         return False
     conflict = _find_duplicate_ref_task(normalized, exclude_task_id)
@@ -2507,9 +2512,6 @@ def _update_command_interactive(task_id: str, doc_token: Optional[str] = None) -
         return 1
 
     new_ref = result["ref"].strip() or None
-    if new_ref and new_ref != task.ref:
-        if not _validate_unique_ref_for_cli(new_ref, config, exclude_task_id=task_id):
-            return 1
 
     update = TaskUpdate(
         title=result["title"],
@@ -2688,8 +2690,6 @@ def update_command(args: list[str]) -> int:
     new_ref = (update.metadata.get(KEY_REF) or "").strip()
     if KEY_REF in update.metadata:
         update.metadata[KEY_REF] = new_ref
-    if new_ref and not _validate_unique_ref_for_cli(new_ref, config, exclude_task_id=task_id):
-        return 1
 
     rc = _run_task_update(task_id, update, doc_token)
     if rc == 0:

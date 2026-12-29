@@ -160,12 +160,12 @@ class TestMCPWriteDuplicateRef:
         projects = [
             _make_project("beta", [_make_task("task-beta", "Existing in beta", ref="shared-ref")]),
         ]
-        ensure_context = Mock(return_value=None)
+        mcp_sync = Mock(return_value={"ok": True, "failures": []})
 
         with (
             patch.object(tools_write, "_load_config", return_value=config),
             patch.object(tools_write, "_configured_tz", return_value=timezone.utc),
-            patch.object(tools_write, "_ensure_write_context", ensure_context),
+            patch("chronix.mcp.tools_read.sync", mcp_sync),
             patch.object(tools_write, "_get_task_writer") as get_writer,
             patch.object(cli_commands._context, "projects", projects),
         ):
@@ -183,7 +183,7 @@ class TestMCPWriteDuplicateRef:
         assert result["existing_title"] == "Existing in beta"
         assert result["existing_project"] == "beta"
         assert _status_for_result(result) == 409
-        ensure_context.assert_called_once_with(None)
+        mcp_sync.assert_called_once_with()
         get_writer.assert_not_called()
 
     def test_add_task_maps_writer_duplicate_ref_error_to_structured_409(self):
@@ -200,7 +200,7 @@ class TestMCPWriteDuplicateRef:
         with (
             patch.object(tools_write, "_load_config", return_value=config),
             patch.object(tools_write, "_configured_tz", return_value=timezone.utc),
-            patch.object(tools_write, "_ensure_write_context", return_value=None),
+            patch("chronix.mcp.tools_read.sync", return_value={"ok": True, "failures": []}),
             patch.object(tools_write, "_get_task_writer", return_value=writer),
             patch.object(cli_commands._context, "projects", []),
         ):
@@ -226,7 +226,7 @@ class TestMCPWriteDuplicateRef:
         with (
             patch.object(tools_write, "_load_config", return_value=config),
             patch.object(tools_write, "_configured_tz", return_value=timezone.utc),
-            patch.object(tools_write, "_ensure_write_context", return_value=None) as ensure_ctx,
+            patch("chronix.mcp.tools_read.sync", return_value={"ok": True, "failures": []}) as mcp_sync,
             patch.object(tools_write, "_apply_update") as apply_update,
             patch.object(cli_commands._context, "projects", projects),
         ):
@@ -235,7 +235,7 @@ class TestMCPWriteDuplicateRef:
         assert result["ok"] is False
         assert result["error"] == "duplicate_ref"
         assert result["existing_task_id"] == "existing-1"
-        ensure_ctx.assert_called_once_with(None)
+        mcp_sync.assert_called_once_with()
         apply_update.assert_not_called()
 
     def test_set_metadata_rejects_duplicate_ref(self):
@@ -244,7 +244,7 @@ class TestMCPWriteDuplicateRef:
         ]
 
         with (
-            patch.object(tools_write, "_ensure_write_context", return_value=None) as ensure_ctx,
+            patch("chronix.mcp.tools_read.sync", return_value={"ok": True, "failures": []}) as mcp_sync,
             patch.object(tools_write, "_apply_update") as apply_update,
             patch.object(cli_commands._context, "projects", projects),
         ):
@@ -254,7 +254,7 @@ class TestMCPWriteDuplicateRef:
         assert result["error"] == "duplicate_ref"
         assert result["existing_task_id"] == "existing-1"
         assert result["existing_project"] == "chronix"
-        ensure_ctx.assert_called_once_with(None)
+        mcp_sync.assert_called_once_with()
         apply_update.assert_not_called()
 
 
@@ -273,14 +273,14 @@ class TestCLIDuplicateRef:
             _make_project("personal", [_make_task("t-1", "Already here", ref="cli-dup")])
         ]
 
-        def fake_sync(args):
+        def fake_sync():
             cli_commands._context.projects = synced_projects
-            return 0
+            return {"ok": True, "failures": []}
 
         with (
             patch.object(cli_commands._context, "config", config),
             patch.object(cli_commands._context, "projects", []),
-            patch.object(cli_commands, "sync_command", side_effect=fake_sync) as sync_mock,
+            patch("chronix.mcp.tools_read.sync", side_effect=fake_sync) as sync_mock,
             patch.object(cli_commands, "_get_task_writer") as get_writer,
         ):
             rc = cli_commands.add_command(
@@ -288,7 +288,7 @@ class TestCLIDuplicateRef:
             )
 
         assert rc == 1
-        sync_mock.assert_called_once_with([])
+        sync_mock.assert_called_once_with()
         get_writer.assert_not_called()
 
     def test_meta_command_rejects_duplicate_ref(self):
@@ -313,6 +313,7 @@ class TestCLIDuplicateRef:
         with (
             patch.object(cli_commands._context, "config", config),
             patch.object(cli_commands._context, "projects", projects),
+            patch("chronix.mcp.tools_read.sync", return_value={"ok": True, "failures": []}),
             patch.object(cli_commands, "_get_task_writer") as get_writer,
         ):
             rc = cli_commands.meta_command(["t-2", "ref=owned-ref", "--source", "personal"])
@@ -329,6 +330,6 @@ class TestCLIDuplicateRef:
 
         with (
             patch.object(cli_commands._context, "projects", []),
-            patch.object(cli_commands, "sync_command", return_value=1),
+            patch("chronix.mcp.tools_read.sync", return_value={"ok": False, "failures": ["boom"]}),
         ):
             assert cli_commands._validate_unique_ref_for_cli("new-ref", config) is False

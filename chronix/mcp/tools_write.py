@@ -90,10 +90,15 @@ def _check_duplicate_ref(
     ref_value: Optional[str],
     exclude_task_id: Optional[str] = None,
 ) -> Optional[dict[str, Any]]:
-    """Ensure ``ref_value`` is unique across every configured project."""
+    """Ensure ``ref_value`` is valid and unique across every configured project."""
     normalized = (ref_value or "").strip()
     if not normalized:
         return None
+    if any(ch in normalized for ch in (";", "=", "\n", "\r")):
+        return validation_error(
+            f"Invalid ref '{normalized}': ref must not contain ';', '=', or newline characters.",
+            field="ref",
+        )
 
     from chronix.mcp.tools_read import sync as mcp_sync
     sync_res = mcp_sync()
