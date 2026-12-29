@@ -828,20 +828,22 @@ class TaskGraphStore:
             while conn.execute("SELECT 1 FROM nodes WHERE id = ?", (nid,)).fetchone():
                 nid = _generate_node_id()
             effective_project = project.strip() if project else ""
+            effective_category = self._taxonomy().classify(effective_project)
             conn.execute(
                 """
                 INSERT INTO nodes (
-                    id, project, root_task_id, parent_id, discovered_from,
+                    id, project, task_category, root_task_id, parent_id, discovered_from,
                     title, plan, raw_prompt, status, assignee,
                     delegation_mode, orchestration_provider, orchestration_id, assigned_agent,
                     pr_url, provider_id, provider_session_id, conversation_url,
                     identity_discovery_method, identity_match_score, identity_verified_at,
                     version, created_at, updated_at
-                ) VALUES (?, ?, ?, NULL, NULL, ?, '', ?, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, ?, ?)
+                ) VALUES (?, ?, ?, ?, NULL, NULL, ?, '', ?, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, ?, ?)
                 """,
                 (
                     nid,
                     effective_project,
+                    effective_category,
                     clean_root_task_id,
                     clean_title,
                     clean_prompt,
@@ -1367,6 +1369,11 @@ class TaskGraphStore:
                     changes[field] = {"from": old_val, "to": new_val}
 
             if not changes:
+                if not isinstance(task_category, _UnsetType):
+                    conn.execute(
+                        "UPDATE nodes SET task_category_inferred = 0 WHERE id = ?",
+                        (node_id,),
+                    )
                 return current
 
             now = _utc_now_iso()
