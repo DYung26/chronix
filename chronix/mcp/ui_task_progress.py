@@ -335,6 +335,18 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
     "pending", "in_progress", "blocked", "done", "cancelled", "superseded"
   ]);
 
+  function renderError(message) {
+    listEl.textContent = "";
+    const emptyEl = document.createElement("div");
+    emptyEl.className = "empty";
+    emptyEl.style.color = "var(--icon-blocked)";
+    emptyEl.textContent = message || "Failed to load Chronix task progress.";
+    listEl.appendChild(emptyEl);
+    summaryEl.textContent = "Error loading tasks";
+    footerEl.style.display = "flex";
+    requestAnimationFrame(reportSize);
+  }
+
   function render(data) {
     if (!data) return;
     currentData = data;
@@ -474,8 +486,21 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
       return;
     }
     if (msg.method === "ui/notifications/tool-result") {
+      if (msg.params && msg.params.isError) {
+        renderError("Chronix task progress tool returned an error.");
+        return;
+      }
       const payload = extractPayload(msg.params);
-      if (payload) render(payload);
+      if (!payload) {
+        renderError("Unable to parse Chronix task progress response.");
+        return;
+      }
+      if (payload.ok === false) {
+        const errMsg = payload.message || (typeof payload.error === "string" ? payload.error : "") || "Failed to load Chronix task progress.";
+        renderError(errMsg);
+        return;
+      }
+      render(payload);
       return;
     }
     if (msg.method === "ui/notifications/host-context-changed") {
