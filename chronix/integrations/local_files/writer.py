@@ -25,33 +25,37 @@ class LocalFileTaskWriter(TaskWriter):
 
     def create_task(self, document_id: str, task: NewTask) -> None:
         path = Path(document_id)
-        lines = _read_lines(path)
-        _check_duplicate_ref_in_lines(lines, task.ref or task.extra.get(KEY_REF))
-        task_line = f"- [ ] {format_task_line(task, self._tz)}"
-        insert_at = _find_section_insertion_point(lines, task.tab)
-        lines.insert(insert_at, task_line)
-        _write_lines(path, lines)
+        effective_ref = _extract_effective_ref(task.extra, task.ref)
+        with _file_write_lock(path):
+            lines = _read_lines(path)
+            _check_duplicate_ref_in_lines(lines, effective_ref)
+            task_line = f"- [ ] {format_task_line(task, self._tz)}"
+            insert_at = _find_section_insertion_point(lines, task.tab)
+            lines.insert(insert_at, task_line)
+            _write_lines(path, lines)
 
     def update_task(self, document_id: str, task_id: str, update: TaskUpdate) -> None:
         path = Path(document_id)
-        lines = _read_lines(path)
-        index = _find_task_line_index(lines, task_id)
-        if index is None:
-            raise TaskNotFoundError(task_id)
+        effective_ref = _extract_effective_ref(update.metadata)
+        with _file_write_lock(path):
+            lines = _read_lines(path)
+            index = _find_task_line_index(lines, task_id)
+            if index is None:
+                raise TaskNotFoundError(task_id)
 
-        _check_duplicate_ref_in_lines(lines, update.metadata.get(KEY_REF), exclude_task_id=task_id)
+            _check_duplicate_ref_in_lines(lines, effective_ref, exclude_task_id=task_id)
 
-        checked, current_text = _split_checkbox_line(lines[index])
-        new_text = _apply_update_to_task_line(current_text, update, self._tz)
-        if update.completed is not None:
-            checked = update.completed
+            checked, current_text = _split_checkbox_line(lines[index])
+            new_text = _apply_update_to_task_line(current_text, update, self._tz)
+            if update.completed is not None:
+                checked = update.completed
 
-        lines[index] = _format_checkbox_line(checked, new_text)
+            lines[index] = _format_checkbox_line(checked, new_text)
 
-        if update.has_description_change():
-            _replace_description(lines, index, update.description)
+            if update.has_description_change():
+                _replace_description(lines, index, update.description)
 
-        _write_lines(path, lines)
+            _write_lines(path, lines)
 
     def delete_task(self, document_id: str, task_id: str) -> None:
         path = Path(document_id)
@@ -114,6 +118,49 @@ def _read_lines(path: Path) -> list[str]:
     return path.read_text(encoding="utf-8").splitlines()
 
 
+def _extract_effective_ref(
+    metadata_map: dict[str, Any] | None,
+    primary_ref: str | None = None,
+) -> str | None:
+    """Resolve the effective serialized ref (handling case variants and extra overrides) and validate delimiters."""
+    effective: str | None = primary_ref
+    if metadata_map:
+        for key, value in metadata_map.items():
+            if isinstance(key, str) and key.strip().lower() == KEY_REF:
+                effective = str(value) if value is not None else ""
+    if effective is None:
+        return None
+    normalized = effective.strip()
+    if normalized and any(ch in normalized for ch in (";", "=", "\n", "\r")):
+        raise ValueError(
+            f"Invalid ref '{normalized}': ref must not contain ';', '=', or newline characters."
+        )
+    return normalized or None
+
+
+def _file_write_lock(path: Path):
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _lock():
+        lock_path = path.parent / f".{path.name}.write.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            import fcntl
+        except ImportError:
+            fcntl = None  # type: ignore[assignment]
+        with open(lock_path, "a+", encoding="utf-8") as lock_file:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                if fcntl is not None:
+                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+
+    return _lock()
+
+
 def _check_duplicate_ref_in_lines(
     lines: list[str],
     ref: str | None,
@@ -123,6 +170,10 @@ def _check_duplicate_ref_in_lines(
     normalized = ref.strip() if isinstance(ref, str) else ""
     if not normalized:
         return
+    if any(ch in normalized for ch in (";", "=", "\n", "\r")):
+        raise ValueError(
+            f"Invalid ref '{normalized}': ref must not contain ';', '=', or newline characters."
+        )
 
     in_excluded_section = False
     for line in lines:

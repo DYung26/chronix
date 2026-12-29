@@ -2260,6 +2260,11 @@ def _run_task_update(task_id: str, update, source_token: Optional[str] = None) -
         print_error(pr_err)
         return 1
 
+    normalized_meta: dict[str, str] = {}
+    for k, v in update.metadata.items():
+        norm_key = k.strip().lower() if isinstance(k, str) else k
+        normalized_meta[norm_key] = v
+    update.metadata = normalized_meta
     if KEY_REF in update.metadata:
         raw_ref = update.metadata[KEY_REF]
         normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""
@@ -2409,8 +2414,13 @@ def _ensure_full_context_for_ref_check(config) -> bool:
     """Refresh all sources noninteractively before validating ref uniqueness."""
     from chronix.mcp.tools_read import sync as mcp_sync
 
+    prev_projects = list(getattr(_context, "projects", []))
+    prev_task_list = getattr(_context, "task_list", None)
     sync_res = mcp_sync()
     if not sync_res.get("ok") or sync_res.get("failures"):
+        _context.projects = prev_projects
+        if hasattr(_context, "task_list"):
+            _context.task_list = prev_task_list
         print_error("Cannot verify ref uniqueness because full project sync failed.")
         return False
     return True

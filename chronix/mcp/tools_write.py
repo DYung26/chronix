@@ -100,9 +100,16 @@ def _check_duplicate_ref(
             field="ref",
         )
 
+    from chronix.cli.commands import _context
     from chronix.mcp.tools_read import sync as mcp_sync
+
+    prev_projects = list(getattr(_context, "projects", []))
+    prev_task_list = getattr(_context, "task_list", None)
     sync_res = mcp_sync()
     if not sync_res.get("ok") or sync_res.get("failures"):
+        _context.projects = prev_projects
+        if hasattr(_context, "task_list"):
+            _context.task_list = prev_task_list
         return command_error(
             "Cannot verify ref uniqueness because noninteractive full project sync failed."
         )
@@ -590,7 +597,10 @@ def set_metadata(
             "set_metadata",
             [{"field": "metadata or remove_keys", "description": "Provide at least one metadata key=value pair to set, or a key to remove."}],
         )
-    metadata_copy = dict(metadata) if metadata else {}
+    metadata_copy: dict[str, str] = {}
+    for k, v in (metadata or {}).items():
+        norm_key = k.strip().lower() if isinstance(k, str) else k
+        metadata_copy[norm_key] = v
     if KEY_REF in metadata_copy:
         raw_ref = metadata_copy[KEY_REF]
         normalized_ref = str(raw_ref).strip() if raw_ref is not None else ""

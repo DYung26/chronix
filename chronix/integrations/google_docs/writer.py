@@ -82,9 +82,17 @@ class GoogleDocsTaskWriter(TaskWriter):
             includeTabsContent=True,
         ).execute()
 
+        effective_ref = task.ref
+        for key, value in (task.extra or {}).items():
+            if isinstance(key, str) and key.strip().lower() == KEY_REF:
+                effective_ref = str(value) if value is not None else ""
+        if effective_ref and any(ch in effective_ref for ch in (";", "=", "\n", "\r")):
+            raise ValueError(
+                f"Invalid ref '{effective_ref.strip()}': ref must not contain ';', '=', or newline characters."
+            )
         _check_duplicate_ref_in_doc(
             doc,
-            task.ref or task.extra.get(KEY_REF),
+            effective_ref,
             root_tab_id=self._root_tab_id,
             project_tab=self._project_tab,
         )
@@ -262,9 +270,17 @@ class GoogleDocsTaskWriter(TaskWriter):
         if element is None:
             raise TaskNotFoundError(task_id)
 
+        effective_ref = None
+        for key, value in (update.metadata or {}).items():
+            if isinstance(key, str) and key.strip().lower() == KEY_REF:
+                effective_ref = str(value) if value is not None else ""
+        if effective_ref and any(ch in effective_ref for ch in (";", "=", "\n", "\r")):
+            raise ValueError(
+                f"Invalid ref '{effective_ref.strip()}': ref must not contain ';', '=', or newline characters."
+            )
         _check_duplicate_ref_in_doc(
             doc,
-            update.metadata.get(KEY_REF),
+            effective_ref,
             exclude_task_id=task_id,
             root_tab_id=self._root_tab_id,
             project_tab=self._project_tab,
