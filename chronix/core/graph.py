@@ -392,11 +392,15 @@ class TaskGraphStore:
         if clean_url:
             if len(clean_url) > 2048:
                 raise InvalidValueError("conversation_url must not exceed 2048 characters.")
-            parsed = urlsplit(clean_url)
+            try:
+                parsed = urlsplit(clean_url)
+                port = parsed.port
+            except ValueError as exc:
+                raise InvalidValueError("conversation_url is malformed.") from exc
             if (
                 len(clean_url) > 2048
                 or parsed.scheme != "https"
-                or parsed.port not in {None, 443}
+                or port not in {None, 443}
                 or parsed.query
                 or parsed.fragment
                 or parsed.username
@@ -656,42 +660,80 @@ class TaskGraphStore:
         if len(clean_prompt) > 200_000:
             raise InvalidValueError("raw_prompt must not exceed 200000 characters.")
 
+        now = _utc_now_iso()
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             rows = conn.execute(
                 "SELECT id, raw_prompt FROM nodes WHERE root_task_id = ? AND parent_id IS NULL ORDER BY created_at",
                 (clean_root_task_id,),
             ).fetchall()
-        if len(rows) > 1:
-            raise InvalidValueError(
-                f"Root task '{clean_root_task_id}' has multiple root graph nodes; refusing to choose one."
-            )
-        if rows:
-            node_id = rows[0]["id"]
-            existing_prompt = rows[0]["raw_prompt"] or ""
-            if existing_prompt and existing_prompt != clean_prompt:
+            if len(rows) > 1:
                 raise InvalidValueError(
-                    f"Root task '{clean_root_task_id}' already has a different raw prompt; refusing to overwrite it."
+                    f"Root task '{clean_root_task_id}' has multiple root graph nodes; refusing to choose one."
                 )
-            if existing_prompt:
-                existing_node = self.get_node(node_id)
-                if existing_node is None:
-                    raise NodeNotFoundError(f"Root graph node '{node_id}' disappeared during prompt intake.")
-                return existing_node
-            self._set_raw_prompt(node_id, clean_prompt)
-            existing_node = self.get_node(node_id)
-            if existing_node is None:
-                raise NodeNotFoundError(f"Root graph node '{node_id}' disappeared during prompt intake.")
-            return existing_node
+            if rows:
+                node_id = rows[0]["id"]
+                existing_prompt = rows[0]["raw_prompt"] or ""
+                if existing_prompt and existing_prompt != clean_prompt:
+                    raise InvalidValueError(
+                        f"Root task '{clean_root_task_id}' already has a different raw prompt; refusing to overwrite it."
+                    )
+                if not existing_prompt:
+                    cursor = conn.execute(
+                        "UPDATE nodes SET raw_prompt = ?, updated_at = ?, version = version + 1 WHERE id = ?",
+                        (clean_prompt, now, node_id),
+                    )
+                    if cursor.rowcount != 1:
+                        raise NodeNotFoundError(f"Graph node '{node_id}' was not found.")
+                return self._fetch_node_or_raise(conn, node_id)
 
-        return self.create_node(
-            clean_title,
-            project=project,
-            root_task_id=clean_root_task_id,
-            raw_prompt=clean_prompt,
-            status="pending",
-            actor=actor,
-            reason="orchestration prompt intake",
-        )
+            nid = _generate_node_id()
+            while conn.execute("SELECT 1 FROM nodes WHERE id = ?", (nid,)).fetchone():
+                nid = _generate_node_id()
+            effective_project = project.strip() if project else ""
+            conn.execute(
+                """
+                INSERT INTO nodes (
+                    id, project, root_task_id, parent_id, discovered_from,
+                    title, plan, raw_prompt, status, assignee,
+                    delegation_mode, orchestration_provider, orchestration_id, assigned_agent,
+                    pr_url, provider_id, provider_session_id, conversation_url,
+                    identity_discovery_method, identity_match_score, identity_verified_at,
+                    version, created_at, updated_at
+                ) VALUES (?, ?, ?, NULL, NULL, ?, '', ?, 'pending', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, 1, ?, ?)
+                """,
+                (
+                    nid,
+                    effective_project,
+                    clean_root_task_id,
+                    clean_title,
+                    clean_prompt,
+                    now,
+                    now,
+                ),
+            )
+            node = self._fetch_node_or_raise(conn, nid)
+            initial_changes = {
+                field: {"from": None, "to": node[field]}
+                for field in TRACKED_FIELDS
+                if node[field] not in (None, "")
+            }
+            conn.execute(
+                """
+                INSERT INTO revisions (
+                    node_id, version, changed_at, actor, reason, changes_json, snapshot_json
+                ) VALUES (?, 1, ?, ?, ?, ?, ?)
+                """,
+                (
+                    nid,
+                    now,
+                    actor or "maestro",
+                    "orchestration prompt intake",
+                    json.dumps(initial_changes, sort_keys=True),
+                    json.dumps(node, sort_keys=True),
+                ),
+            )
+            return node
 
     def get_raw_prompt_for_root_task(self, root_task_id: str) -> str:
         clean_root_task_id = root_task_id.strip()
@@ -994,6 +1036,11 @@ class TaskGraphStore:
                         if not isinstance(value, _UnsetType)
                     }
                 )
+                if not isinstance(conversation_url, _UnsetType):
+                    if isinstance(provider_id, _UnsetType):
+                        current_identity["provider_id"] = None
+                    if isinstance(provider_session_id, _UnsetType):
+                        current_identity["provider_session_id"] = None
                 if (
                     not isinstance(identity_discovery_method, _UnsetType)
                     and identity_discovery_method != "prompt_similarity"

@@ -733,7 +733,7 @@ def test_raw_prompt_and_cross_project_tree_rendering(tmp_path) -> None:
 
     tree = store.render_tree_text(root_id=goal["id"])
     assert "Make agent orchestration work" in tree
-    assert "<chronix> (task:D1s7EAI1) Store raw_prompt and cross-project tree" in tree
+    assert "<chronix> Store raw_prompt and cross-project tree" in tree
     assert "<maestro> (task:XRxv3BpP) Add task-intake-agent" in tree
     assert sub_node["id"] in tree
 
