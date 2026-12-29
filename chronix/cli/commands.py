@@ -3515,12 +3515,20 @@ def _graph_ensure_root_command(args: list[str]) -> int:
         if not root_task_id or not title or not prompt_file:
             raise ValueError("--root-task, --title, and --raw-prompt-file are required")
         prompt_path = Path(prompt_file)
-        metadata = prompt_path.lstat()
-        if prompt_path.is_symlink() or not stat.S_ISREG(metadata.st_mode):
-            raise ValueError("raw prompt input must be a regular file, not a symlink")
-        if stat.S_IMODE(metadata.st_mode) & 0o077:
-            raise ValueError("raw prompt input file must be private (0600 or stricter)")
-        raw_prompt = prompt_path.read_text(encoding="utf-8")
+        open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(prompt_path, open_flags)
+        try:
+            metadata = os.fstat(fd)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError("raw prompt input must be a regular file, not a symlink")
+            if stat.S_IMODE(metadata.st_mode) & 0o077:
+                raise ValueError("raw prompt input file must be private (0600 or stricter)")
+            with os.fdopen(fd, "r", encoding="utf-8") as prompt_stream:
+                fd = -1
+                raw_prompt = prompt_stream.read()
+        finally:
+            if fd >= 0:
+                os.close(fd)
         node = TaskGraphStore(providers=_configured_graph_providers()).ensure_root_node(
             root_task_id,
             title,
@@ -3557,9 +3565,24 @@ def _graph_prompt_command(args: list[str]) -> int:
             raise ValueError("root task has no saved raw prompt")
         output_path = Path(output_file)
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
-            output.write(raw_prompt)
+        import tempfile
+
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix=".chronix-prompt-", dir=str(output_path.parent))
+        try:
+            os.fchmod(tmp_fd, 0o600)
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as output:
+                tmp_fd = -1
+                output.write(raw_prompt)
+                output.flush()
+                os.fsync(output.fileno())
+            os.link(tmp_name, output_path)
+        finally:
+            if tmp_fd >= 0:
+                os.close(tmp_fd)
+            try:
+                os.unlink(tmp_name)
+            except FileNotFoundError:
+                pass
     except (OSError, ValueError, GraphError) as error:
         print_error(str(error))
         console.print(f"[dim]{usage}[/dim]")

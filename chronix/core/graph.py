@@ -153,10 +153,23 @@ class TaskGraphStore:
                 raise
             return
 
+        import os
+
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
+        try:
+            os.chmod(str(self.db_path), 0o600)
+        except OSError:
+            pass
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         conn.execute("PRAGMA journal_mode = WAL")
+        for suffix in ("-wal", "-shm"):
+            sidecar = f"{self.db_path}{suffix}"
+            if os.path.exists(sidecar):
+                try:
+                    os.chmod(sidecar, 0o600)
+                except OSError:
+                    pass
         try:
             yield conn
             conn.commit()
@@ -374,6 +387,15 @@ class TaskGraphStore:
         identity_match_score: Optional[float],
         identity_verified_at: Optional[str],
     ) -> dict[str, Any]:
+        for field_name, field_value in (
+            ("conversation_url", conversation_url),
+            ("provider_id", provider_id),
+            ("provider_session_id", provider_session_id),
+            ("identity_discovery_method", identity_discovery_method),
+            ("identity_verified_at", identity_verified_at),
+        ):
+            if field_value is not None and not isinstance(field_value, str):
+                raise InvalidValueError(f"{field_name} must be a string or null.")
         clean_url = conversation_url.strip() if conversation_url else None
         clean_provider = provider_id.strip().lower() if provider_id else None
         clean_session_id = provider_session_id.strip() if provider_session_id else None
@@ -458,13 +480,15 @@ class TaskGraphStore:
             }
 
         if identity_match_score is not None:
+            import math
+
             try:
                 if isinstance(identity_match_score, bool):
                     raise ValueError
                 identity_match_score = float(identity_match_score)
-            except (TypeError, ValueError) as exc:
+            except (TypeError, ValueError, OverflowError) as exc:
                 raise InvalidValueError("identity_match_score must be a number between 0 and 1.") from exc
-            if not 0.0 <= identity_match_score <= 1.0:
+            if not math.isfinite(identity_match_score) or not 0.0 <= identity_match_score <= 1.0:
                 raise InvalidValueError("identity_match_score must be between 0 and 1.")
         if clean_method == "prompt_similarity" and (not clean_url or identity_match_score is None):
             raise InvalidValueError("prompt_similarity identity requires a conversation URL and score.")
@@ -531,6 +555,12 @@ class TaskGraphStore:
 
     @staticmethod
     def _row_to_revision(row: sqlite3.Row) -> dict[str, Any]:
+        changes = json.loads(row["changes_json"])
+        if isinstance(changes, dict):
+            changes.pop("raw_prompt", None)
+        snapshot = json.loads(row["snapshot_json"])
+        if isinstance(snapshot, dict):
+            snapshot.pop("raw_prompt", None)
         return {
             "id": int(row["id"]),
             "node_id": row["node_id"],
@@ -538,8 +568,8 @@ class TaskGraphStore:
             "changed_at": row["changed_at"],
             "actor": row["actor"],
             "reason": row["reason"],
-            "changes": json.loads(row["changes_json"]),
-            "snapshot": json.loads(row["snapshot_json"]),
+            "changes": changes,
+            "snapshot": snapshot,
         }
 
     def _fetch_node_or_raise(self, conn: sqlite3.Connection, node_id: str) -> dict[str, Any]:
@@ -685,6 +715,24 @@ class TaskGraphStore:
                     )
                     if cursor.rowcount != 1:
                         raise NodeNotFoundError(f"Graph node '{node_id}' was not found.")
+                    updated_node = self._fetch_node_or_raise(conn, node_id)
+                    conn.execute(
+                        """
+                        INSERT INTO revisions (
+                            node_id, version, changed_at, actor, reason, changes_json, snapshot_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            node_id,
+                            updated_node["version"],
+                            now,
+                            actor or "maestro",
+                            "orchestration prompt intake",
+                            json.dumps({"raw_prompt_recorded": {"from": False, "to": True}}, sort_keys=True),
+                            json.dumps(updated_node, sort_keys=True),
+                        ),
+                    )
+                    return updated_node
                 return self._fetch_node_or_raise(conn, node_id)
 
             nid = _generate_node_id()
@@ -751,14 +799,32 @@ class TaskGraphStore:
         return rows[0]["raw_prompt"] or ""
 
     def _set_raw_prompt(self, node_id: str, raw_prompt: str) -> None:
+        now = _utc_now_iso()
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             cursor = conn.execute(
                 "UPDATE nodes SET raw_prompt = ?, updated_at = ?, version = version + 1 WHERE id = ?",
-                (raw_prompt, _utc_now(), node_id),
+                (raw_prompt, now, node_id),
             )
             if cursor.rowcount != 1:
                 raise NodeNotFoundError(f"Graph node '{node_id}' was not found.")
-            conn.commit()
+            updated_node = self._fetch_node_or_raise(conn, node_id)
+            conn.execute(
+                """
+                INSERT INTO revisions (
+                    node_id, version, changed_at, actor, reason, changes_json, snapshot_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    node_id,
+                    updated_node["version"],
+                    now,
+                    "system",
+                    "raw prompt updated",
+                    json.dumps({"raw_prompt_recorded": {"from": None, "to": bool(raw_prompt)}}, sort_keys=True),
+                    json.dumps(updated_node, sort_keys=True),
+                ),
+            )
 
     def create_node(
         self,
@@ -839,13 +905,26 @@ class TaskGraphStore:
             identity_verified_at=identity_verified_at,
         )
 
+        if raw_prompt and (parent_id is not None or not (root_task_id and root_task_id.strip())):
+            raise InvalidValueError("raw_prompt may only be stored on root task nodes.")
+
         now = _utc_now_iso()
         deps = [d.strip() for d in (depends_on or []) if d and d.strip()]
 
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             parent_node: Optional[dict[str, Any]] = None
             if parent_id is not None:
                 parent_node = self._fetch_node_or_raise(conn, parent_id)
+            elif root_task_id and root_task_id.strip():
+                existing_root = conn.execute(
+                    "SELECT id FROM nodes WHERE root_task_id = ? AND parent_id IS NULL",
+                    (root_task_id.strip(),),
+                ).fetchone()
+                if existing_root is not None:
+                    raise InvalidValueError(
+                        f"Root task '{root_task_id.strip()}' already has root graph node '{existing_root['id']}'."
+                    )
             if discovered_from is not None:
                 self._fetch_node_or_raise(conn, discovered_from)
             for dep_id in deps:
@@ -986,6 +1065,7 @@ class TaskGraphStore:
     ) -> dict[str, Any]:
         """Update tracked fields on a node, bump version, and append a revision diff."""
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             current = self._fetch_node_or_raise(conn, node_id)
 
             proposed: dict[str, Any] = {}
@@ -1041,7 +1121,13 @@ class TaskGraphStore:
                         current_identity["provider_id"] = None
                     if isinstance(provider_session_id, _UnsetType):
                         current_identity["provider_session_id"] = None
-                    if not (conversation_url or "").strip():
+                    new_clean_url = (
+                        conversation_url.strip()
+                        if isinstance(conversation_url, str) and conversation_url.strip()
+                        else None
+                    )
+                    url_changed = new_clean_url != current["conversation_url"]
+                    if not new_clean_url or url_changed:
                         if isinstance(identity_discovery_method, _UnsetType):
                             current_identity["identity_discovery_method"] = None
                         if isinstance(identity_match_score, _UnsetType):
