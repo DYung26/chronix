@@ -800,7 +800,13 @@ class ChronixConfig(BaseModel):
         assert token is not None
         non_dir = taxonomy.find_non_dir_project(token)
         if non_dir is not None:
-            configured = self._find_project_case_insensitive(non_dir.name)
+            configured = self._find_project_case_insensitive(non_dir.name) or next(
+                (
+                    p for p in self.projects
+                    if taxonomy.find_non_dir_project(p.name) == non_dir
+                ),
+                None,
+            )
             return configured.name if configured is not None else non_dir.name
 
         if explicit_cat == CATEGORY_NON_DIRECTORY:
@@ -928,7 +934,13 @@ class ChronixConfig(BaseModel):
                 raise ValueError(
                     f"Project '{non_dir.name}' resolves to category '{CATEGORY_NON_DIRECTORY}', not '{explicit_cat}'."
                 )
-            configured = self._find_project_case_insensitive(non_dir.name)
+            configured = self._find_project_case_insensitive(non_dir.name) or next(
+                (
+                    p for p in self.projects
+                    if taxonomy.find_non_dir_project(p.name) == non_dir
+                ),
+                None,
+            )
             if configured is not None:
                 return self.resolve_source(
                     configured.name,
