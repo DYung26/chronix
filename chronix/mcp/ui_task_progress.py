@@ -183,6 +183,7 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
   const REFRESH_TOOL = "graph_progress_refresh";
   const PROTOCOL_VERSION = "2026-01-26";
   const POLL_MS = 5000;
+  const RPC_TIMEOUT_MS = 10000;
 
   let nextId = 1;
   const pending = new Map();
@@ -190,6 +191,9 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
   let lastQuery = {};
   let currentData = null;
   let pollTimer = null;
+  let refreshSeq = 0;
+  let latestAppliedSeq = 0;
+  let lastRefreshError = "";
 
   const listEl = document.getElementById("list");
   const footerEl = document.getElementById("footer");
@@ -204,7 +208,16 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
   function sendRequest(method, params) {
     const id = nextId++;
     return new Promise((resolve, reject) => {
-      pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (pending.has(id)) {
+          pending.delete(id);
+          reject(new Error("Request timed out: " + method));
+        }
+      }, RPC_TIMEOUT_MS);
+      pending.set(id, {
+        resolve: (val) => { clearTimeout(timer); resolve(val); },
+        reject: (err) => { clearTimeout(timer); reject(err); },
+      });
       post({ jsonrpc: "2.0", id, method, params });
     });
   }
@@ -296,20 +309,38 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
       pollTimer = null;
     }
     const items = (data && Array.isArray(data.items)) ? data.items : [];
-    const hasOpen = items.some((it) => it.status === "in_progress" || it.status === "pending");
+    const hasOpen = items.length === 0 || items.some(
+      (it) => it.status === "in_progress" || it.status === "pending" || it.status === "blocked"
+    );
     if (hasOpen && !document.hidden) {
       pollTimer = setTimeout(() => { void refresh(); }, POLL_MS);
     }
   }
 
+  function updateSummaryFooter(data) {
+    const items = (data && Array.isArray(data.items)) ? data.items : [];
+    const summary = (data && data.summary) || {};
+    const done = Number(summary.done || 0);
+    const total = Number(summary.total || items.length);
+    const active = Number(summary.in_progress || 0);
+    let text = done + "/" + total + " done" + (active ? " · " + active + " in progress" : "");
+    if (lastRefreshError) {
+      text += " · refresh failed (stale)";
+    }
+    summaryEl.textContent = text;
+    footerEl.style.display = "flex";
+  }
+
   function render(data) {
     if (!data) return;
     currentData = data;
+    lastRefreshError = "";
     const items = Array.isArray(data.items) ? data.items : [];
     if (!items.length) {
       listEl.innerHTML = '<div class="empty">No Chronix subtasks found.</div>';
-      footerEl.style.display = "none";
+      updateSummaryFooter(data);
       requestAnimationFrame(reportSize);
+      schedulePoll(data);
       return;
     }
 
@@ -335,19 +366,14 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
     }).join("");
 
     listEl.innerHTML = html;
-
-    const summary = data.summary || {};
-    const done = Number(summary.done || 0);
-    const total = Number(summary.total || items.length);
-    const active = Number(summary.in_progress || 0);
-    summaryEl.textContent = done + "/" + total + " done" + (active ? " · " + active + " in progress" : "");
-    footerEl.style.display = "flex";
+    updateSummaryFooter(data);
 
     requestAnimationFrame(reportSize);
     schedulePoll(data);
   }
 
   async function refresh() {
+    const seq = ++refreshSeq;
     refreshBtn.disabled = true;
     try {
       const args = {};
@@ -362,12 +388,26 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
         name: resolveAppToolName(REFRESH_TOOL),
         arguments: args,
       });
+      if (seq < latestAppliedSeq) return;
       const payload = extractPayload(res);
-      if (payload && payload.ok !== false) render(payload);
-    } catch (_) {
-      // Host may not support refresh calls in static preview; keep last state.
+      if (payload && payload.ok !== false && !res.isError) {
+        latestAppliedSeq = seq;
+        render(payload);
+      } else {
+        lastRefreshError = (payload && payload.error) || "refresh error";
+        if (currentData) updateSummaryFooter(currentData);
+        schedulePoll(currentData);
+      }
+    } catch (err) {
+      if (seq >= latestAppliedSeq) {
+        lastRefreshError = (err && err.message) || "refresh failed";
+        if (currentData) updateSummaryFooter(currentData);
+      }
+      schedulePoll(currentData);
     } finally {
-      refreshBtn.disabled = false;
+      if (seq === refreshSeq) {
+        refreshBtn.disabled = false;
+      }
     }
   }
 

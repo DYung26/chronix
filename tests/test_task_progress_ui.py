@@ -63,6 +63,7 @@ def test_build_progress_snapshot_hierarchy_and_root_task_lookup(tmp_path: Path) 
     assert snap["ok"] is True
     assert snap["root_id"] == root_id
     assert snap["root_task_id"] == "T_ROOT1"
+    assert snap["project"] is None  # Only set when caller explicitly filters by project
     assert snap["summary"]["total"] == 4
     assert snap["summary"]["done"] == 1
     assert snap["summary"]["in_progress"] == 2
@@ -156,3 +157,27 @@ def test_mcp_server_registers_task_progress_app_metadata_and_resource() -> None:
     assert "ui/initialize" in html
     assert "ui/notifications/tool-result" in html
     assert "graph_progress_refresh" in html
+    assert "RPC_TIMEOUT_MS" in html
+    assert 'it.status === "blocked"' in html
+
+
+def test_ambiguous_root_task_id_and_non_finite_watch_rejected(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_path = tmp_path / "ambig.db"
+    store = TaskGraphStore(db_path)
+    n1 = store.create_node("First", project="a", root_task_id="DUP_1")
+    n2 = store.create_node("Second", project="b")
+    store.update_node(n2["id"], root_task_id="DUP_1")
+    monkeypatch.setenv("CHRONIX_GRAPH_DB", str(db_path))
+
+    res = tools_graph.graph_progress_ui(root_task_id="DUP_1")
+    assert res["ok"] is False
+    assert "Ambiguous" in res["message"]
+    assert n1["id"] in res["message"]
+
+    rec = Console(record=True, width=100)
+    monkeypatch.setattr(commands, "console", rec)
+    assert commands.graph_command(["card", "--watch", "nan"]) == 1
+    assert commands.graph_command(["card", "--watch", "inf"]) == 1

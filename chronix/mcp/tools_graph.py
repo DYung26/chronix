@@ -249,10 +249,12 @@ def graph_progress_ui(
     compact rounded task/subtask checklist card that auto-refreshes live as
     subtasks transition through pending, in_progress, blocked, and done.
     """
+    import sqlite3
+
     from chronix.core.progress_card import build_progress_snapshot
 
-    store = TaskGraphStore()
     try:
+        store = TaskGraphStore()
         return build_progress_snapshot(
             store,
             root_id=root_id,
@@ -261,7 +263,9 @@ def graph_progress_ui(
         )
     except NodeNotFoundError as e:
         return not_found_error("node", root_id or root_task_id or str(e))
-    except GraphError as e:
+    except InvalidValueError as e:
+        return validation_error(str(e))
+    except (GraphError, sqlite3.Error, OSError) as e:
         return command_error(str(e))
 
 

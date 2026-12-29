@@ -14,7 +14,7 @@ from rich.console import Group
 from rich.panel import Panel
 from rich.text import Text
 
-from chronix.core.graph import NodeNotFoundError, TaskGraphStore
+from chronix.core.graph import InvalidValueError, NodeNotFoundError, TaskGraphStore
 
 
 def _find_root_node_for_task(
@@ -30,9 +30,15 @@ def _find_root_node_for_task(
     ]
     if not matches:
         return None
-    # Prefer the top-level root node (no parent_id); otherwise first match.
     top = [n for n in matches if n.get("parent_id") is None]
-    return (top[0] if top else matches[0])["id"]
+    candidates = top if top else matches
+    if len(candidates) > 1:
+        ids = ", ".join(n["id"] for n in candidates)
+        raise InvalidValueError(
+            f"Ambiguous root_task_id '{root_task_id}': matches multiple graph nodes ({ids}). "
+            "Pass an explicit root_id instead."
+        )
+    return candidates[0]["id"]
 
 
 def build_progress_snapshot(
@@ -111,7 +117,7 @@ def build_progress_snapshot(
         "root_task_id": (
             root_node.get("root_task_id") if root_node else root_task_id
         ),
-        "project": project or (root_node.get("project") if root_node else None),
+        "project": project,
         "summary": graph["summary"],
         "items": ordered_items,
         "updated_at": datetime.now(timezone.utc).isoformat(),
@@ -128,7 +134,11 @@ _CLI_STATUS_STYLE: dict[str, tuple[str, str, str]] = {
 }
 
 
-def render_progress_card_rich(snapshot: dict[str, Any]) -> Panel:
+def render_progress_card_rich(
+    snapshot: dict[str, Any],
+    *,
+    error_note: Optional[str] = None,
+) -> Panel:
     """Render a compact dark rounded Rich Panel matching the MCP Apps card."""
     items = snapshot.get("items") or []
     summary = snapshot.get("summary") or {}
@@ -168,6 +178,8 @@ def render_progress_card_rich(snapshot: dict[str, Any]) -> Panel:
     subtitle_parts = [f"{done}/{total} done"]
     if in_prog:
         subtitle_parts.append(f"{in_prog} active")
+    if error_note:
+        subtitle_parts.append(f"stale: {error_note}")
     subtitle = " · ".join(subtitle_parts)
 
     return Panel(

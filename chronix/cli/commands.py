@@ -4056,6 +4056,8 @@ def _graph_ready_command(args: list[str]) -> int:
 
 def _graph_card_command(args: list[str]) -> int:
     import json
+    import math
+    import sqlite3
     import time
 
     from rich.live import Live
@@ -4089,15 +4091,14 @@ def _graph_card_command(args: list[str]) -> int:
     if watch_raw is not None:
         try:
             watch_interval = float(watch_raw)
-            if watch_interval <= 0:
-                raise ValueError("--watch interval must be positive")
+            if not math.isfinite(watch_interval) or watch_interval <= 0 or watch_interval > 86400:
+                raise ValueError("--watch interval must be a finite number in (0, 86400]")
         except ValueError as e:
             print_error(f"Invalid --watch value: {e}")
             return 1
 
-    store = TaskGraphStore()
-
     def _load() -> dict:
+        store = TaskGraphStore()
         return build_progress_snapshot(
             store,
             root_id=root_id,
@@ -4107,7 +4108,7 @@ def _graph_card_command(args: list[str]) -> int:
 
     try:
         snapshot = _load()
-    except GraphError as e:
+    except (GraphError, sqlite3.Error, OSError) as e:
         print_error(str(e))
         return 1
 
@@ -4124,9 +4125,10 @@ def _graph_card_command(args: list[str]) -> int:
             while True:
                 time.sleep(watch_interval)
                 try:
-                    live.update(render_progress_card_rich(_load()))
-                except GraphError:
-                    pass
+                    snapshot = _load()
+                    live.update(render_progress_card_rich(snapshot))
+                except (GraphError, sqlite3.Error, OSError) as exc:
+                    live.update(render_progress_card_rich(snapshot, error_note=str(exc)))
     except KeyboardInterrupt:
         return 0
 
