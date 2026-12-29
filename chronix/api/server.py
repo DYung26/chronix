@@ -506,10 +506,13 @@ def make_handler(
                         depends_on = body.get("depends_on")
                         if depends_on is not None and not isinstance(depends_on, list):
                             raise InvalidValueError("depends_on must be a list of node IDs")
+                        raw_task_category = body.get("task_category")
+                        if raw_task_category is not None and not isinstance(raw_task_category, str):
+                            raise InvalidValueError("task_category must be a string or null")
                         node = _get_graph_store().create_node(
                             title,
                             project=body.get("project") or "",
-                            task_category=body.get("task_category") or None,
+                            task_category=raw_task_category or None,
                             parent_id=body.get("parent_id") or None,
                             discovered_from=body.get("discovered_from") or None,
                             depends_on=depends_on,
@@ -785,7 +788,16 @@ def make_handler(
                             identity_verified_at=body["identity_verified_at"] if "identity_verified_at" in body else _UNSET,
                             project=body["project"] if "project" in body else _UNSET,
                             task_category=(
-                                body["task_category"] if "task_category" in body else _UNSET
+                                (
+                                    (_ for _ in ()).throw(
+                                        InvalidValueError("task_category must be a string or null")
+                                    )
+                                    if body["task_category"] is not None
+                                    and not isinstance(body["task_category"], str)
+                                    else body["task_category"]
+                                )
+                                if "task_category" in body
+                                else _UNSET
                             ),
                             root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
                             reason=body.get("reason") or "",

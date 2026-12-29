@@ -647,7 +647,15 @@ class ChronixConfig(BaseModel):
                 except OSError:
                     configured_file_paths.add(str(Path(ref.source_id).expanduser()))
 
-        seen_non_dir: set[str] = set()
+        seen_paths: set[str] = set(configured_file_paths)
+        resolved_no_proj_str: Optional[str] = None
+        if self.taxonomy.enable_no_project:
+            no_proj_candidate = self.no_project_file_path()
+            try:
+                resolved_no_proj_str = str(no_proj_candidate.resolve())
+            except OSError:
+                resolved_no_proj_str = str(no_proj_candidate)
+
         for spec_name in taxonomy.non_dir_projects:
             if spec_name.lower() in configured_names_lower:
                 continue
@@ -657,9 +665,9 @@ class ChronixConfig(BaseModel):
                     resolved_spec = str(path.resolve())
                 except OSError:
                     resolved_spec = str(path)
-                if resolved_spec in configured_file_paths:
+                if resolved_spec in seen_paths or resolved_spec == resolved_no_proj_str:
                     continue
-                seen_non_dir.add(resolved_spec)
+                seen_paths.add(resolved_spec)
                 refs.append(SourceRef(
                     type="local_files",
                     source_id=str(path),
@@ -668,30 +676,24 @@ class ChronixConfig(BaseModel):
                     task_category=CATEGORY_NON_DIRECTORY,
                 ))
 
-        non_dir_base = resolve_non_dir_base_dir(self.taxonomy.non_dir_dir)
-        if non_dir_base.is_dir():
-            for md_file in sorted(non_dir_base.glob("*.md")):
-                resolved_str = str(md_file.resolve())
-                if resolved_str in seen_non_dir or resolved_str in configured_file_paths:
-                    continue
-                proj_name = md_file.stem
-                try:
-                    first_line = md_file.read_text(encoding="utf-8").splitlines()[0].strip()
-                    if first_line.startswith("# "):
-                        heading = first_line[2:].strip()
-                        if heading:
-                            proj_name = heading
-                except (OSError, IndexError):
-                    pass
-                if proj_name.lower() in configured_names_lower:
-                    continue
-                refs.append(SourceRef(
-                    type="local_files",
-                    source_id=resolved_str,
-                    project_name=proj_name,
-                    priority=None,
-                    task_category=CATEGORY_NON_DIRECTORY,
-                ))
+        extra_exclude = set(seen_paths)
+        if resolved_no_proj_str:
+            extra_exclude.add(resolved_no_proj_str)
+        for _key, (proj_name, resolved_str) in sorted(
+            self._discovered_non_dir_files(exclude_paths=extra_exclude).items()
+        ):
+            if proj_name.lower() in configured_names_lower:
+                continue
+            if resolved_str in seen_paths:
+                continue
+            seen_paths.add(resolved_str)
+            refs.append(SourceRef(
+                type="local_files",
+                source_id=resolved_str,
+                project_name=proj_name,
+                priority=None,
+                task_category=CATEGORY_NON_DIRECTORY,
+            ))
 
         sentinel = taxonomy.no_project.sentinel
         if self.taxonomy.enable_no_project and sentinel.lower() not in configured_names_lower:
@@ -701,7 +703,8 @@ class ChronixConfig(BaseModel):
                     resolved_no_proj = str(no_proj_path.resolve())
                 except OSError:
                     resolved_no_proj = str(no_proj_path)
-                if resolved_no_proj not in configured_file_paths:
+                if resolved_no_proj not in seen_paths:
+                    seen_paths.add(resolved_no_proj)
                     refs.append(SourceRef(
                         type="local_files",
                         source_id=str(no_proj_path),
@@ -711,6 +714,44 @@ class ChronixConfig(BaseModel):
                     ))
 
         return refs
+
+    def _discovered_non_dir_files(
+        self,
+        *,
+        exclude_paths: Optional[set[str]] = None,
+    ) -> dict[str, tuple[str, str]]:
+        """Map lowercased discovered project names in non_dir_dir to (display_name, resolved_path)."""
+        excluded: set[str] = set(exclude_paths or set())
+        if self.taxonomy.enable_no_project:
+            no_proj_path = self.no_project_file_path()
+            try:
+                excluded.add(str(no_proj_path.resolve()))
+            except OSError:
+                excluded.add(str(no_proj_path))
+        discovered: dict[str, tuple[str, str]] = {}
+        non_dir_base = resolve_non_dir_base_dir(self.taxonomy.non_dir_dir)
+        if not non_dir_base.is_dir():
+            return discovered
+        for md_file in sorted(non_dir_base.glob("*.md")):
+            try:
+                resolved_str = str(md_file.resolve())
+            except OSError:
+                resolved_str = str(md_file)
+            if resolved_str in excluded:
+                continue
+            proj_name = md_file.stem
+            try:
+                first_line = md_file.read_text(encoding="utf-8").splitlines()[0].strip()
+                if first_line.startswith("# "):
+                    heading = first_line[2:].strip()
+                    if heading:
+                        proj_name = heading
+            except (OSError, IndexError):
+                pass
+            key = proj_name.lower()
+            if key not in discovered:
+                discovered[key] = (proj_name, resolved_str)
+        return discovered
 
     def find_project(self, token: str) -> Optional[ProjectConfig]:
         """Resolve a token (project name) to its ProjectConfig."""
@@ -764,10 +805,18 @@ class ChronixConfig(BaseModel):
 
         if explicit_cat == CATEGORY_NON_DIRECTORY:
             clean = token.strip()
-            return clean or None
+            if clean:
+                discovered = self._discovered_non_dir_files()
+                match = discovered.get(clean.lower())
+                return match[0] if match is not None else clean
+            return None
 
         clean = token.strip()
         if clean:
+            discovered = self._discovered_non_dir_files()
+            match = discovered.get(clean.lower())
+            if match is not None:
+                return match[0]
             fallback_path = self.non_dir_file_path(clean)
             if fallback_path.is_file():
                 return clean
@@ -844,6 +893,10 @@ class ChronixConfig(BaseModel):
             return None
 
         if taxonomy.is_no_project(token):
+            if explicit_cat is not None and explicit_cat != CATEGORY_NO_PROJECT:
+                raise ValueError(
+                    f"Project '{token}' resolves to category '{CATEGORY_NO_PROJECT}', not '{explicit_cat}'."
+                )
             configured = next(
                 (
                     p for p in self.projects
@@ -856,7 +909,7 @@ class ChronixConfig(BaseModel):
                 return self.resolve_source(
                     configured.name,
                     allow_fallback=True,
-                    task_category=CATEGORY_NO_PROJECT,
+                    task_category=explicit_cat,
                 )
             if not self.taxonomy.enable_no_project:
                 return None
@@ -871,12 +924,16 @@ class ChronixConfig(BaseModel):
         assert token is not None
         non_dir = taxonomy.find_non_dir_project(token)
         if non_dir is not None:
+            if explicit_cat is not None and explicit_cat != CATEGORY_NON_DIRECTORY:
+                raise ValueError(
+                    f"Project '{non_dir.name}' resolves to category '{CATEGORY_NON_DIRECTORY}', not '{explicit_cat}'."
+                )
             configured = self._find_project_case_insensitive(non_dir.name)
             if configured is not None:
                 return self.resolve_source(
                     configured.name,
                     allow_fallback=True,
-                    task_category=CATEGORY_NON_DIRECTORY,
+                    task_category=explicit_cat,
                 )
             return SourceRef(
                 type="local_files",
@@ -886,8 +943,24 @@ class ChronixConfig(BaseModel):
                 task_category=CATEGORY_NON_DIRECTORY,
             )
 
+        clean = token.strip()
+        if clean:
+            discovered = self._discovered_non_dir_files()
+            disc_match = discovered.get(clean.lower())
+            if disc_match is not None:
+                if explicit_cat is not None and explicit_cat != CATEGORY_NON_DIRECTORY:
+                    raise ValueError(
+                        f"Project '{disc_match[0]}' resolves to category '{CATEGORY_NON_DIRECTORY}', not '{explicit_cat}'."
+                    )
+                return SourceRef(
+                    type="local_files",
+                    source_id=disc_match[1],
+                    project_name=disc_match[0],
+                    priority=None,
+                    task_category=CATEGORY_NON_DIRECTORY,
+                )
+
         if explicit_cat == CATEGORY_NON_DIRECTORY:
-            clean = token.strip()
             if clean:
                 return SourceRef(
                     type="local_files",
@@ -897,10 +970,13 @@ class ChronixConfig(BaseModel):
                     task_category=CATEGORY_NON_DIRECTORY,
                 )
 
-        clean = token.strip()
         if clean:
             fallback_path = self.non_dir_file_path(clean)
             if fallback_path.is_file():
+                if explicit_cat is not None and explicit_cat != CATEGORY_NON_DIRECTORY:
+                    raise ValueError(
+                        f"Project '{clean}' resolves to category '{CATEGORY_NON_DIRECTORY}', not '{explicit_cat}'."
+                    )
                 return SourceRef(
                     type="local_files",
                     source_id=str(fallback_path),

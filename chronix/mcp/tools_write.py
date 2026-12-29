@@ -245,7 +245,7 @@ def add_task(
     except ValueError as e:
         return validation_error(str(e), field="pr_url")
 
-    if clean_pr_url:
+    if clean_pr_url and _has_any_sources(config):
         context_error = _ensure_write_context()
         if context_error is not None:
             return context_error
@@ -696,8 +696,8 @@ def _mark_done_impl(
     else:
         try:
             reg_path = _load_config().taxonomy.registry_path
-        except Exception:
-            reg_path = None
+        except Exception as e:
+            return command_error(f"Failed to load Chronix configuration: {e}")
         store = TaskGraphStore(registry_path=reg_path)
     subtask_err = store.format_incomplete_subtasks_error(task_id)
     if subtask_err:

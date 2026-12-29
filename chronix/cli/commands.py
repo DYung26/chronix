@@ -1224,15 +1224,23 @@ def projects_command(args: list[str]) -> int:
                 }
             )
 
+        rows_by_name = {row["name"]: row for row in rows}
         for source in effective_sources:
+            short_id = Path(source.source_id).name if source.type == "local_files" else (
+                source.source_id[:18] + "…" if len(source.source_id) > 20 else source.source_id
+            )
             if source.project_name in seen_names:
+                existing_row = rows_by_name.get(source.project_name)
+                if existing_row is not None:
+                    existing_keys = {
+                        (s.get("type"), s.get("short_id")) for s in existing_row["sources"]
+                    }
+                    if (source.type, short_id) not in existing_keys:
+                        existing_row["sources"].append({"type": source.type, "short_id": short_id})
                 continue
             seen_names.add(source.project_name)
             tasks = by_project.get(source.project_name, [])
             open_cnt = sum(1 for t in tasks if not t.completed)
-            short_id = Path(source.source_id).name if source.type == "local_files" else (
-                source.source_id[:18] + "…" if len(source.source_id) > 20 else source.source_id
-            )
             rows.append(
                 {
                     "name": source.project_name,
@@ -4604,7 +4612,7 @@ def tasks_command(args: list[str]) -> int:
         filtered = [t for t in filtered if not t.completed]
     elif status == "complete":
         filtered = [t for t in filtered if t.completed]
-    if project_filter:
+    if project_filter is not None:
         taxonomy = _context.config.get_taxonomy() if _context.config is not None else load_taxonomy()
         if taxonomy.is_no_project(project_filter):
             filtered = [

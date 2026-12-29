@@ -378,8 +378,21 @@ def projects() -> dict[str, Any]:
         for project in ranked
     ]
 
+    entries_by_name = {entry["name"]: entry for entry in entries}
     for source in config.effective_sources():
         if source.project_name in configured_names:
+            existing = entries_by_name.get(source.project_name)
+            if existing is not None:
+                existing_keys = {
+                    (s.get("type"), s.get("source_id")) for s in existing["sources"]
+                }
+                if (source.type, source.source_id) not in existing_keys:
+                    existing["sources"].append(
+                        {
+                            "type": source.type,
+                            "source_id": source.source_id,
+                        }
+                    )
             continue
         configured_names.add(source.project_name)
         entries.append(

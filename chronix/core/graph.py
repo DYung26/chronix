@@ -271,6 +271,10 @@ class TaskGraphStore:
                 conn.execute(
                     "ALTER TABLE nodes ADD COLUMN task_category TEXT NOT NULL DEFAULT 'directory'"
                 )
+            if "task_category_inferred" not in cols:
+                conn.execute(
+                    "ALTER TABLE nodes ADD COLUMN task_category_inferred INTEGER NOT NULL DEFAULT 0"
+                )
             for col_name in (
                 "delegation_mode",
                 "orchestration_provider",
@@ -302,25 +306,54 @@ class TaskGraphStore:
 
     LEGACY_ASSIGNEE_MIGRATION_NAME = "migrate_legacy_assignees_v1"
     TASK_CATEGORY_MIGRATION_NAME = "backfill_task_category_v1"
+    TASK_CATEGORY_FALLBACK_MIGRATION_NAME = "backfill_task_category_v1_fallback"
 
     def _run_task_category_backfill_once(self, conn: sqlite3.Connection) -> int:
-        """Backfill task_category for pre-upgrade nodes at most once per database."""
+        """Backfill task_category for pre-upgrade nodes, allowing fallback-derived rows to reclassify once the registry is loaded."""
         already_applied = conn.execute(
             "SELECT 1 FROM schema_migrations WHERE name = ?",
             (self.TASK_CATEGORY_MIGRATION_NAME,),
         ).fetchone()
         if already_applied is not None:
             return 0
+        fallback_applied = conn.execute(
+            "SELECT 1 FROM schema_migrations WHERE name = ?",
+            (self.TASK_CATEGORY_FALLBACK_MIGRATION_NAME,),
+        ).fetchone()
         taxonomy = self._taxonomy()
-        rows = conn.execute("SELECT id, project, task_category FROM nodes").fetchall()
+        if not taxonomy.loaded_from_file:
+            if fallback_applied is not None:
+                return 0
+            rows = conn.execute("SELECT id, project, task_category FROM nodes").fetchall()
+            updated = 0
+            for row in rows:
+                resolved = taxonomy.classify(row["project"])
+                conn.execute(
+                    "UPDATE nodes SET task_category = ?, task_category_inferred = 1 WHERE id = ?",
+                    (resolved, row["id"]),
+                )
+                if row["task_category"] != resolved:
+                    updated += 1
+            conn.execute(
+                "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)",
+                (self.TASK_CATEGORY_FALLBACK_MIGRATION_NAME, _utc_now_iso()),
+            )
+            return updated
+
+        if fallback_applied is not None:
+            rows = conn.execute(
+                "SELECT id, project, task_category FROM nodes WHERE task_category_inferred = 1"
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT id, project, task_category FROM nodes").fetchall()
         updated = 0
         for row in rows:
             resolved = taxonomy.classify(row["project"])
+            conn.execute(
+                "UPDATE nodes SET task_category = ?, task_category_inferred = 0 WHERE id = ?",
+                (resolved, row["id"]),
+            )
             if row["task_category"] != resolved:
-                conn.execute(
-                    "UPDATE nodes SET task_category = ? WHERE id = ?",
-                    (resolved, row["id"]),
-                )
                 updated += 1
         conn.execute(
             "INSERT INTO schema_migrations (name, applied_at) VALUES (?, ?)",
@@ -1362,6 +1395,7 @@ class TaskGraphStore:
                         identity_verified_at = ?,
                         project = ?,
                         task_category = ?,
+                        task_category_inferred = CASE WHEN ? THEN 0 ELSE task_category_inferred END,
                         root_task_id = ?,
                         version = ?,
                         updated_at = ?
@@ -1386,6 +1420,7 @@ class TaskGraphStore:
                         updated_values["identity_verified_at"],
                         updated_values["project"],
                         updated_values["task_category"],
+                        1 if not isinstance(task_category, _UnsetType) else 0,
                         updated_values["root_task_id"],
                         next_version,
                         now,
@@ -1754,7 +1789,10 @@ class TaskGraphStore:
             parent_key = n["parent_id"] if n["parent_id"] in nodes_by_id else None
             children_by_parent.setdefault(parent_key, []).append(n)
 
-        roots = [nodes_by_id[root_id]] if root_id and root_id in nodes_by_id else children_by_parent.get(None, [])
+        roots = children_by_parent.get(None, [])
+        if root_id and root_id in nodes_by_id:
+            requested_root = nodes_by_id[root_id]
+            roots = [requested_root] + [r for r in roots if r["id"] != root_id]
 
         def _format_node(node: dict[str, Any], parent_node: Optional[dict[str, Any]] = None) -> str:
             icon = STATUS_ICONS.get(node["status"], "?")

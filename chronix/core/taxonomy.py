@@ -185,10 +185,24 @@ def ensure_local_task_file(path: Path, title: str) -> Path:
     if resolved.is_file() and resolved.stat().st_size > 0:
         return resolved
     resolved.parent.mkdir(parents=True, exist_ok=True)
-    resolved.write_text(
-        f"# {title}\n\n## Tasks\n- [ ] {TaskParser.TASK_IDENTIFIER}\n",
-        encoding="utf-8",
-    )
+    lock_path = resolved.parent / f".{resolved.name}.init.lock"
+    try:
+        import fcntl
+    except ImportError:
+        fcntl = None  # type: ignore[assignment]
+    with open(lock_path, "a+", encoding="utf-8") as lock_file:
+        if fcntl is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            if resolved.is_file() and resolved.stat().st_size > 0:
+                return resolved
+            resolved.write_text(
+                f"# {title}\n\n## Tasks\n- [ ] {TaskParser.TASK_IDENTIFIER}\n",
+                encoding="utf-8",
+            )
+        finally:
+            if fcntl is not None:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
     return resolved
 
 

@@ -1008,11 +1008,19 @@ class WebAppService:
             if not duration:
                 return {"ok": False, "error": "validation_error", "message": "Duration is required (e.g. 1h, 30m)."}
 
+            raw_task_category = payload.get("task_category")
+            if raw_task_category is not None and not isinstance(raw_task_category, str):
+                return {
+                    "ok": False,
+                    "error": "validation_error",
+                    "message": "task_category must be a string or null.",
+                }
+
             res = tools_write.add_task(
                 duration=duration,
                 title=title,
                 source_token=payload.get("project") if "project" in payload else payload.get("source_token"),
-                task_category=payload.get("task_category") or None,
+                task_category=raw_task_category or None,
                 tab=payload.get("tab") or None,
                 description=payload.get("description") or None,
                 external_deadline=payload.get("external_deadline") or None,
@@ -1201,8 +1209,21 @@ class WebAppService:
                     }
                 )
 
+            projects_by_name = {entry["name"]: entry for entry in projects_out}
             for source in config.effective_sources():
                 if source.project_name in seen_names:
+                    existing = projects_by_name.get(source.project_name)
+                    if existing is not None:
+                        existing_keys = {
+                            (s.get("type"), s.get("source_id")) for s in existing["sources"]
+                        }
+                        if (source.type, source.source_id) not in existing_keys:
+                            existing["sources"].append(
+                                {
+                                    "type": source.type,
+                                    "source_id": source.source_id,
+                                }
+                            )
                     continue
                 seen_names.add(source.project_name)
                 tasks = by_project.get(source.project_name, [])
