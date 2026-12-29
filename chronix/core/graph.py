@@ -1041,6 +1041,13 @@ class TaskGraphStore:
                         current_identity["provider_id"] = None
                     if isinstance(provider_session_id, _UnsetType):
                         current_identity["provider_session_id"] = None
+                    if not (conversation_url or "").strip():
+                        if isinstance(identity_discovery_method, _UnsetType):
+                            current_identity["identity_discovery_method"] = None
+                        if isinstance(identity_match_score, _UnsetType):
+                            current_identity["identity_match_score"] = None
+                        if isinstance(identity_verified_at, _UnsetType):
+                            current_identity["identity_verified_at"] = None
                 if (
                     not isinstance(identity_discovery_method, _UnsetType)
                     and identity_discovery_method != "prompt_similarity"
