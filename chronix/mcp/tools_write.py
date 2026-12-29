@@ -120,7 +120,15 @@ def _resolve_write_source(
         if fallback is not None:
             return fallback
     all_sources = config.all_sources()
-    return all_sources[0] if len(all_sources) == 1 else None
+    if len(all_sources) == 1:
+        only_source = all_sources[0]
+        if task_category is not None and only_source.task_category != task_category:
+            raise ValueError(
+                f"Source '{only_source.project_name}' is configured with category "
+                f"'{only_source.task_category}', not '{task_category}'."
+            )
+        return only_source
+    return None
 
 
 def _check_duplicate_ref(

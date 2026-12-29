@@ -1811,6 +1811,12 @@ def add_command(args: list[str]) -> int:
             return 1
     elif len(all_sources) == 1:
         source = all_sources[0]
+        if clean_category is not None and source.task_category != clean_category:
+            print_error(
+                f"Source '{source.project_name}' is configured with category "
+                f"'{source.task_category}', not '{clean_category}'."
+            )
+            return 1
     elif not all_sources:
         print_error("No sources configured. Run 'chronix config init' to set up.")
         return 1
