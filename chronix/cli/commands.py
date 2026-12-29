@@ -3134,7 +3134,7 @@ def pause_command(args: list[str]) -> int:
         print_error(f"Task '{task_id}' not found. Run 'sync' first.")
         return 1
 
-    if task.is_paused and task.active_since is None:
+    if (task.is_paused or task.session_discarded) and task.active_since is None:
         print_error(f"Task '{task_id}' is already paused.")
         return 1
 

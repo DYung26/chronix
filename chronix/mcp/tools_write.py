@@ -620,7 +620,7 @@ def pause_task(
     task = _find_task_in_context(task_id)
     if task is None:
         return not_found_error("task", task_id)
-    if task.is_paused and task.active_since is None:
+    if (task.is_paused or task.session_discarded) and task.active_since is None:
         return validation_error(f"Task '{task_id}' is already paused.")
 
     config = _load_config()
