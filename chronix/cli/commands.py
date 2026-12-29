@@ -4054,6 +4054,83 @@ def _graph_ready_command(args: list[str]) -> int:
     return 0
 
 
+def _graph_card_command(args: list[str]) -> int:
+    import json
+    import time
+
+    from rich.live import Live
+
+    from chronix.core.graph import GraphError, TaskGraphStore
+    from chronix.core.progress_card import (
+        build_progress_snapshot,
+        render_progress_card_rich,
+    )
+
+    usage = "Usage: graph card [<id>] [--root-task <task_id>] [--project <p>] [--json] [--watch <seconds>]"
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={"--root-task", "--project", "--watch"},
+            bool_flags={"--json"},
+        )
+        if len(positionals) > 1:
+            raise ValueError("graph card accepts at most one optional node ID")
+    except ValueError as e:
+        print_error(str(e))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    root_id = positionals[0] if positionals else None
+    root_task_id = flags.get("--root-task")
+    project = flags.get("--project")
+    as_json = bool(flags.get("--json"))
+    watch_raw = flags.get("--watch")
+    watch_interval: Optional[float] = None
+    if watch_raw is not None:
+        try:
+            watch_interval = float(watch_raw)
+            if watch_interval <= 0:
+                raise ValueError("--watch interval must be positive")
+        except ValueError as e:
+            print_error(f"Invalid --watch value: {e}")
+            return 1
+
+    store = TaskGraphStore()
+
+    def _load() -> dict:
+        return build_progress_snapshot(
+            store,
+            root_id=root_id,
+            root_task_id=root_task_id,
+            project=project,
+        )
+
+    try:
+        snapshot = _load()
+    except GraphError as e:
+        print_error(str(e))
+        return 1
+
+    if as_json:
+        console.print(json.dumps(snapshot, indent=2), markup=False)
+        return 0
+
+    if watch_interval is None:
+        console.print(render_progress_card_rich(snapshot))
+        return 0
+
+    try:
+        with Live(render_progress_card_rich(snapshot), console=console, refresh_per_second=4) as live:
+            while True:
+                time.sleep(watch_interval)
+                try:
+                    live.update(render_progress_card_rich(_load()))
+                except GraphError:
+                    pass
+    except KeyboardInterrupt:
+        return 0
+
+
 def graph_command(args: list[str]) -> int:
     """
     Graph command: Progressive subtask DAG and task evolution history.
@@ -4064,6 +4141,7 @@ def graph_command(args: list[str]) -> int:
       graph update <id> [--title <t>] [--status <s>] [--plan <text>]
                    [--parent <id>] [--assignee <name>] [--reason <why>]
       graph show [<id>] [--project <p>] [--mermaid]
+      graph card [<id>] [--root-task <task_id>] [--project <p>] [--json] [--watch <seconds>]
       graph history <id>
       graph ready [--project <p>]
     """
@@ -4075,6 +4153,7 @@ def graph_command(args: list[str]) -> int:
         console.print("  graph update <id> [--title <t>] [--status <s>] [--plan <text>] [--parent <id>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--reason <why>]")
         console.print("  graph done <id> [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--assignee <name>] [--reason <why>]")
         console.print("  graph show [<id>] [--project <p>] [--mermaid]")
+        console.print("  graph card [<id>] [--root-task <task_id>] [--project <p>] [--json] [--watch <seconds>]")
         console.print("  graph history <id>")
         console.print("  graph ready [--project <p>]")
         return 0
@@ -4087,12 +4166,13 @@ def graph_command(args: list[str]) -> int:
         "update": _graph_update_command,
         "done": _graph_done_command,
         "show": _graph_show_command,
+        "card": _graph_card_command,
         "history": _graph_history_command,
         "ready": _graph_ready_command,
     }
     handler = handlers.get(subcmd)
     if handler is None:
-        print_error(f"Unknown graph subcommand: '{subcmd}'. Expected: add, ensure-root, update, done, show, history, ready")
+        print_error(f"Unknown graph subcommand: '{subcmd}'. Expected: add, ensure-root, update, done, show, card, history, ready")
         return 1
     return handler(rest)
 
