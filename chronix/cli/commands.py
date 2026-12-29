@@ -4113,7 +4113,13 @@ def _graph_card_command(args: list[str]) -> int:
         return 1
 
     if as_json:
-        console.print(json.dumps(snapshot, indent=2), markup=False)
+        console.print(
+            json.dumps(snapshot, indent=2),
+            markup=False,
+            soft_wrap=True,
+            overflow="ignore",
+            crop=False,
+        )
         return 0
 
     if watch_interval is None:

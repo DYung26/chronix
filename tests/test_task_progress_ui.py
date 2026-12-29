@@ -113,14 +113,19 @@ def test_cli_graph_card_json_and_panel(
     _, root_id, _, _, _ = _seed_graph(db_path)
     monkeypatch.setenv("CHRONIX_GRAPH_DB", str(db_path))
 
-    rec = Console(record=True, width=120)
+    rec = Console(record=True, width=80)
     monkeypatch.setattr(commands, "console", rec)
+
+    # Also verify long titles do not get hard-wrapped inside JSON strings at 80 columns.
+    long_title = "Ship MCP Apps UI " + ("with-a-very-long-non-wrapping-title-segment-" * 3)
+    TaskGraphStore(db_path).update_node(root_id, title=long_title)
 
     rc = commands.graph_command(["card", root_id, "--json"])
     assert rc == 0
     payload = json.loads(rec.export_text())
     assert payload["ok"] is True
     assert payload["root_id"] == root_id
+    assert payload["items"][0]["title"] == long_title
     assert len(payload["items"]) == 4
 
     rec_panel = Console(record=True, width=120)
