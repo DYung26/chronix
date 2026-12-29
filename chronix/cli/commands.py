@@ -4058,6 +4058,7 @@ def _graph_card_command(args: list[str]) -> int:
     import json
     import math
     import sqlite3
+    import sys
     import time
 
     from rich.live import Live
@@ -4113,13 +4114,7 @@ def _graph_card_command(args: list[str]) -> int:
         return 1
 
     if as_json:
-        console.print(
-            json.dumps(snapshot, indent=2),
-            markup=False,
-            soft_wrap=True,
-            overflow="ignore",
-            crop=False,
-        )
+        sys.stdout.write(json.dumps(snapshot, indent=2) + "\n")
         return 0
 
     if watch_interval is None:

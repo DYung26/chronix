@@ -108,21 +108,19 @@ def test_graph_progress_mcp_tools_and_rich_card(
 def test_cli_graph_card_json_and_panel(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     db_path = tmp_path / "graph.db"
     _, root_id, _, _, _ = _seed_graph(db_path)
     monkeypatch.setenv("CHRONIX_GRAPH_DB", str(db_path))
 
-    rec = Console(record=True, width=80)
-    monkeypatch.setattr(commands, "console", rec)
-
-    # Also verify long titles do not get hard-wrapped inside JSON strings at 80 columns.
+    # Verify long titles emit raw valid JSON directly to stdout without Rich wrapping.
     long_title = "Ship MCP Apps UI " + ("with-a-very-long-non-wrapping-title-segment-" * 3)
     TaskGraphStore(db_path).update_node(root_id, title=long_title)
 
     rc = commands.graph_command(["card", root_id, "--json"])
     assert rc == 0
-    payload = json.loads(rec.export_text())
+    payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     assert payload["root_id"] == root_id
     assert payload["items"][0]["title"] == long_title

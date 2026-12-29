@@ -331,41 +331,80 @@ TASK_PROGRESS_APP_HTML = """<!DOCTYPE html>
     footerEl.style.display = "flex";
   }
 
+  const VALID_STATUSES = new Set([
+    "pending", "in_progress", "blocked", "done", "cancelled", "superseded"
+  ]);
+
   function render(data) {
     if (!data) return;
     currentData = data;
     lastRefreshError = "";
     const items = Array.isArray(data.items) ? data.items : [];
+    listEl.textContent = "";
     if (!items.length) {
-      listEl.innerHTML = '<div class="empty">No Chronix subtasks found.</div>';
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "empty";
+      emptyEl.textContent = "No Chronix subtasks found.";
+      listEl.appendChild(emptyEl);
       updateSummaryFooter(data);
       requestAnimationFrame(reportSize);
       schedulePoll(data);
       return;
     }
 
-    const html = items.map((item) => {
-      const depth = Math.min(Number(item.depth) || 0, 5);
-      const padLeft = depth * 18;
-      const status = String(item.status || "pending");
-      const pills = [];
+    const frag = document.createDocumentFragment();
+    for (const item of items) {
+      const depth = Math.min(Math.max(Number(item.depth) || 0, 0), 5);
+      const rawStatus = String(item.status || "pending");
+      const status = VALID_STATUSES.has(rawStatus) ? rawStatus : "pending";
+
+      const row = document.createElement("div");
+      row.className = "row status-" + status;
+      row.style.paddingLeft = (depth * 18) + "px";
+
+      const iconSpan = document.createElement("span");
+      iconSpan.className = "icon";
+      iconSpan.innerHTML = statusIcon(status);
+      row.appendChild(iconSpan);
+
+      const titleText = String(item.title == null ? "" : item.title);
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "title";
+      titleSpan.title = titleText;
+      titleSpan.textContent = titleText;
+      row.appendChild(titleSpan);
+
+      const metaSpan = document.createElement("span");
+      metaSpan.className = "meta";
+      let hasMeta = false;
       if ((Number(item.child_count) || 0) > 0) {
-        pills.push('<span class="pill">' + esc(item.done_count) + '/' + esc(item.total_count) + '</span>');
+        const pill = document.createElement("span");
+        pill.className = "pill";
+        pill.textContent = String(item.done_count || 0) + "/" + String(item.total_count || 0);
+        metaSpan.appendChild(pill);
+        hasMeta = true;
       }
       if (item.project && depth <= 1 && item.project !== data.project) {
-        pills.push('<span class="pill">' + esc(item.project) + '</span>');
+        const pill = document.createElement("span");
+        pill.className = "pill";
+        pill.textContent = String(item.project);
+        metaSpan.appendChild(pill);
+        hasMeta = true;
       }
       if (item.is_blocked && status !== "done") {
-        pills.push('<span class="pill blocked">blocked</span>');
+        const pill = document.createElement("span");
+        pill.className = "pill blocked";
+        pill.textContent = "blocked";
+        metaSpan.appendChild(pill);
+        hasMeta = true;
       }
-      return '<div class="row status-' + esc(status) + '" style="padding-left:' + padLeft + 'px">' +
-        '<span class="icon">' + statusIcon(status) + '</span>' +
-        '<span class="title" title="' + esc(item.title) + '">' + esc(item.title) + '</span>' +
-        (pills.length ? '<span class="meta">' + pills.join("") + '</span>' : '') +
-        '</div>';
-    }).join("");
+      if (hasMeta) {
+        row.appendChild(metaSpan);
+      }
+      frag.appendChild(row);
+    }
 
-    listEl.innerHTML = html;
+    listEl.appendChild(frag);
     updateSummaryFooter(data);
 
     requestAnimationFrame(reportSize);
