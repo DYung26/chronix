@@ -271,7 +271,7 @@ def test_mcp_create_list_schedule_and_complete_all_three_categories(tmp_path: Pa
     assert res_os["ok"] is True, res_os
     assert res_os["project_name"] == "os"
     assert res_os["task_category"] == CATEGORY_NON_DIRECTORY
-    assert (non_dir_root / "os.md").is_file()
+    assert cfg.non_dir_file_path("os").is_file()
 
     res_workflow = tools_write.add_task(
         duration="45m",
@@ -281,7 +281,7 @@ def test_mcp_create_list_schedule_and_complete_all_three_categories(tmp_path: Pa
     assert res_workflow["ok"] is True, res_workflow
     assert res_workflow["project_name"] == "workflow"
     assert res_workflow["task_category"] == CATEGORY_NON_DIRECTORY
-    assert (non_dir_root / "workflow.md").is_file()
+    assert cfg.non_dir_file_path("workflow").is_file()
 
     res_mte = tools_write.add_task(
         duration="30m",
@@ -291,7 +291,7 @@ def test_mcp_create_list_schedule_and_complete_all_three_categories(tmp_path: Pa
     assert res_mte["ok"] is True, res_mte
     assert res_mte["project_name"] == "mte"
     assert res_mte["task_category"] == CATEGORY_NON_DIRECTORY
-    assert (non_dir_root / "mte.md").is_file()
+    assert cfg.non_dir_file_path("mte").is_file()
 
     # 3. No-project tasks via omitted source_token and aliases ("no_project", "none", "")
     res_np_omit = tools_write.add_task(
@@ -430,7 +430,7 @@ def test_configured_google_doc_tab_for_non_dir_project_is_preferred(tmp_path: Pa
     assert os_source.type == "local_files"
     assert os_source.project_name == "os"
     assert os_source.task_category == CATEGORY_NON_DIRECTORY
-    assert Path(os_source.source_id) == (tmp_path / "non_dir" / "os.md").resolve()
+    assert Path(os_source.source_id) == cfg.non_dir_file_path("os").resolve()
 
 
 def test_cli_add_list_filter_and_done_for_non_dir_and_no_project(tmp_path: Path, monkeypatch, capsys):

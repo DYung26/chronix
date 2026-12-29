@@ -742,7 +742,14 @@ class ChronixConfig(BaseModel):
                 return exact.name
 
         if taxonomy.is_no_project(token):
-            configured = self._find_project_case_insensitive(taxonomy.no_project.sentinel)
+            configured = next(
+                (
+                    p for p in self.projects
+                    if p.effective_category(taxonomy) == CATEGORY_NO_PROJECT
+                    or taxonomy.is_no_project(p.name)
+                ),
+                None,
+            )
             if configured is not None:
                 return configured.name
             if self.taxonomy.enable_no_project:

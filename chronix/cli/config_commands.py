@@ -308,12 +308,15 @@ def config_add_project_command(args: list[str]) -> int:
             return 1
 
         effective_category = explicit_category or config.get_taxonomy().classify(name)
+        auto_provisioned_fallback = False
         if file_path:
             source = LocalFileSourceConfig(file_path=file_path)
         elif not doc_id and effective_category == CATEGORY_NO_PROJECT:
             source = LocalFileSourceConfig(file_path=str(config.no_project_file_path()))
+            auto_provisioned_fallback = True
         elif not doc_id and not config.google_docs.default_project_document_id and effective_category == CATEGORY_NON_DIRECTORY:
             source = LocalFileSourceConfig(file_path=str(config.non_dir_file_path(name)))
+            auto_provisioned_fallback = True
         else:
             effective_doc = doc_id or config.google_docs.default_project_document_id
             if not effective_doc:
@@ -329,6 +332,18 @@ def config_add_project_command(args: list[str]) -> int:
             )
 
         config.projects.append(ProjectConfig(name=name, category=explicit_category, sources=[source]))
+        if auto_provisioned_fallback and isinstance(source, LocalFileSourceConfig):
+            from chronix.config.settings import SourceRef
+
+            config.ensure_source_file(
+                SourceRef(
+                    type="local_files",
+                    source_id=source.file_path,
+                    project_name=name,
+                    priority=1,
+                    task_category=effective_category,
+                )
+            )
         config.to_toml(config_path)
         print_success(f"Added project '{name}' ({effective_category}) to {config_path}")
         return 0
