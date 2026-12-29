@@ -307,6 +307,7 @@ KEY_DURATION = "duration"  # backward-compat alias; parsed but never written
 KEY_ACTUAL_DURATION = "actual_duration"
 KEY_SESSIONS = "sessions"
 KEY_ACTIVE_SINCE = "active_since"
+KEY_SESSION_DISCARDED = "session_discarded"
 KEY_EXTERNAL_DEADLINE = "external_deadline"
 KEY_USER_DEADLINE = "user_deadline"
 KEY_DEADLINE_COMPUTED = "deadline_computed"
@@ -327,6 +328,7 @@ WELL_KNOWN_KEYS = (
     KEY_ACTUAL_DURATION,
     KEY_SESSIONS,
     KEY_ACTIVE_SINCE,
+    KEY_SESSION_DISCARDED,
     KEY_EXTERNAL_DEADLINE,
     KEY_USER_DEADLINE,
     KEY_DEADLINE_COMPUTED,

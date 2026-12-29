@@ -6,6 +6,7 @@ from typing import Optional
 
 from chronix.core.metadata import (
     KEY_ACTIVE_SINCE,
+    KEY_SESSION_DISCARDED,
     KEY_ACTUAL_DURATION,
     KEY_ASSIGNED_AGENT,
     KEY_CREATED,
@@ -210,6 +211,7 @@ class TaskParser:
         active_since_raw = kv.get(KEY_ACTIVE_SINCE, "")
         if active_since_raw:
             active_since = parse_active_since(active_since_raw, self.tz)
+        session_discarded = kv.get(KEY_SESSION_DISCARDED, "").strip().lower() in ("true", "1", "yes")
 
         delegation_mode = kv.get(KEY_DELEGATION_MODE) or None
         if delegation_mode and delegation_mode not in VALID_DELEGATION_MODES:
@@ -237,6 +239,7 @@ class TaskParser:
             "sessions": sessions,
             "actual_duration": actual_duration,
             "active_since": active_since,
+            "session_discarded": session_discarded,
             "delegation_mode": delegation_mode,
             "orchestration_provider": orchestration_provider,
             "orchestration_id": orchestration_id,

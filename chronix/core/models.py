@@ -84,6 +84,7 @@ class Task(BaseModel):
     sessions: list[WorkSession] = []
     actual_duration: Optional[timedelta] = None
     active_since: Optional[datetime] = None
+    session_discarded: bool = False
     delegation_mode: Optional[DelegationMode] = None
     orchestration_provider: Optional[str] = None
     orchestration_id: Optional[str] = None

@@ -32,6 +32,7 @@ from chronix.core.metadata import parse_deadline, parse_duration
 from chronix.core.models import WorkSession, generate_task_id
 from chronix.core.metadata import (
     KEY_ACTIVE_SINCE,
+    KEY_SESSION_DISCARDED,
     KEY_ACTUAL_DURATION,
     KEY_ASSIGNED_AGENT,
     KEY_DEADLINE_COMPUTED,
@@ -561,10 +562,11 @@ def _mark_done_impl(
 
     if task is not None:
         sessions = list(task.sessions)
+        session_discarded = bool(getattr(task, "session_discarded", False))
         if task.active_since is not None:
             sessions.append(WorkSession(start=task.active_since, end=now))
             update.metadata_remove.append(KEY_ACTIVE_SINCE)
-        elif not sessions:
+        elif not sessions and not session_discarded:
             calendar_start = _get_calendar_task_start(task_id, created=task.created)
             if calendar_start is not None:
                 sessions.append(WorkSession(start=calendar_start, end=now))
@@ -573,6 +575,8 @@ def _mark_done_impl(
                     "No work sessions recorded and no scheduled calendar event found. "
                     "actual_duration was not set."
                 )
+        if session_discarded:
+            update.metadata_remove.append(KEY_SESSION_DISCARDED)
 
         if sessions:
             actual = sum((s.duration for s in sessions), timedelta())
@@ -625,7 +629,10 @@ def pause_task(
     if discard_session:
         if task.active_since is None:
             return validation_error(f"Task '{task_id}' has no active session to discard.")
-        update = TaskUpdate(metadata_remove=[KEY_ACTIVE_SINCE])
+        update = TaskUpdate(
+            metadata={KEY_SESSION_DISCARDED: "true"},
+            metadata_remove=[KEY_ACTIVE_SINCE],
+        )
         result = _apply_update("pause_task", task_id, update, source_token, config)
         if result.get("ok"):
             result["discarded"] = True
@@ -648,7 +655,7 @@ def pause_task(
 
     update = TaskUpdate(
         metadata={KEY_SESSIONS: serialize_sessions(sessions, tz)},
-        metadata_remove=[KEY_ACTIVE_SINCE],
+        metadata_remove=[KEY_ACTIVE_SINCE, KEY_SESSION_DISCARDED],
     )
     result = _apply_update("pause_task", task_id, update, source_token, config)
     if result.get("ok"):
@@ -681,7 +688,10 @@ def resume_task(task_id: str, source_token: Optional[str] = None) -> dict[str, A
     tz = _configured_tz(config)
     now = datetime.now(timezone.utc)
 
-    update = TaskUpdate(metadata={KEY_ACTIVE_SINCE: serialize_active_since(now, tz)})
+    update = TaskUpdate(
+        metadata={KEY_ACTIVE_SINCE: serialize_active_since(now, tz)},
+        metadata_remove=[KEY_SESSION_DISCARDED],
+    )
     return _apply_update("resume_task", task_id, update, source_token, config)
 
 

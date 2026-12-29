@@ -3022,6 +3022,7 @@ def done_command(args: list[str]) -> int:
     from chronix.core.models import WorkSession
     from chronix.core.metadata import (
         KEY_ACTIVE_SINCE,
+        KEY_SESSION_DISCARDED,
         KEY_ACTUAL_DURATION,
         KEY_SESSIONS,
         serialize_duration,
@@ -3067,7 +3068,7 @@ def done_command(args: list[str]) -> int:
         if task.active_since is not None:
             sessions.append(WorkSession(start=task.active_since, end=now))
             update.metadata_remove.append(KEY_ACTIVE_SINCE)
-        elif not sessions:
+        elif not sessions and not task.session_discarded:
             calendar_start = _get_calendar_task_start(task_id, created=task.created)
             if calendar_start is not None:
                 sessions.append(WorkSession(start=calendar_start, end=now))
@@ -3077,6 +3078,8 @@ def done_command(args: list[str]) -> int:
                     f"actual_duration will not be set. "
                     f"Run 'calendar' before completing tasks to enable automatic session tracking."
                 )
+        if task.session_discarded:
+            update.metadata_remove.append(KEY_SESSION_DISCARDED)
 
         if sessions:
             actual = sum((s.duration for s in sessions), timedelta())
@@ -3105,6 +3108,7 @@ def pause_command(args: list[str]) -> int:
     from chronix.core.models import WorkSession
     from chronix.core.metadata import (
         KEY_ACTIVE_SINCE,
+        KEY_SESSION_DISCARDED,
         KEY_SESSIONS,
         serialize_sessions,
     )
@@ -3145,7 +3149,10 @@ def pause_command(args: list[str]) -> int:
         if task.active_since is None:
             print_error(f"Task '{task_id}' has no active session to discard.")
             return 1
-        update = TaskUpdate(metadata_remove=[KEY_ACTIVE_SINCE])
+        update = TaskUpdate(
+            metadata={KEY_SESSION_DISCARDED: "true"},
+            metadata_remove=[KEY_ACTIVE_SINCE],
+        )
         rc = _run_task_update(task_id, update, doc_token)
         if rc == 0:
             print_success(f"Task '{task_id}' timer stopped (active session discarded).")
@@ -3170,7 +3177,7 @@ def pause_command(args: list[str]) -> int:
 
     update = TaskUpdate(
         metadata={KEY_SESSIONS: serialize_sessions(sessions, _configured_tz(config))},
-        metadata_remove=[KEY_ACTIVE_SINCE],
+        metadata_remove=[KEY_ACTIVE_SINCE, KEY_SESSION_DISCARDED],
     )
 
     rc = _run_task_update(task_id, update, doc_token)
@@ -3197,7 +3204,7 @@ def resume_command(args: list[str]) -> int:
     Called with no arguments, prompts for a task_id.
     """
     from chronix.core.writer import TaskUpdate
-    from chronix.core.metadata import KEY_ACTIVE_SINCE, serialize_active_since
+    from chronix.core.metadata import KEY_ACTIVE_SINCE, KEY_SESSION_DISCARDED, serialize_active_since
     from chronix.cli.interactive_prompts import prompt_task_id
 
     usage = "Usage: resume <task_id> [--source <name>]"
@@ -3230,7 +3237,10 @@ def resume_command(args: list[str]) -> int:
         return 1
 
     now = datetime.now(timezone.utc)
-    update = TaskUpdate(metadata={KEY_ACTIVE_SINCE: serialize_active_since(now, _configured_tz(config))})
+    update = TaskUpdate(
+        metadata={KEY_ACTIVE_SINCE: serialize_active_since(now, _configured_tz(config))},
+        metadata_remove=[KEY_SESSION_DISCARDED],
+    )
     rc = _run_task_update(task_id, update, doc_token)
     if rc == 0:
         print_success(f"Task '{task_id}' resumed.")
