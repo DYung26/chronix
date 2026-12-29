@@ -23,6 +23,11 @@ calling model can gather it and retry.
 from mcp.server.mcpserver import MCPServer
 
 from chronix.mcp import tools_graph, tools_notify, tools_read, tools_write
+from chronix.mcp.ui_task_progress import (
+    MCP_APP_MIME_TYPE,
+    TASK_PROGRESS_APP_HTML,
+    TASK_PROGRESS_RESOURCE_URI,
+)
 
 _INSTRUCTIONS = """\
 chronix manages tasks synced from Google Docs and schedules them against
@@ -42,6 +47,10 @@ no re-sync is needed immediately after using them.
 All write tools require their fields explicitly; none of them prompt. A
 missing required field comes back as a structured error describing what's
 needed -- ask the user for it and retry rather than guessing.
+
+Use `graph_progress_ui` right after task planning completes to render the
+inline MCP App task/subtask progress card in supported hosts; the card
+auto-refreshes live via `graph_progress_refresh`.
 """
 
 mcp = MCPServer("chronix", instructions=_INSTRUCTIONS)
@@ -78,6 +87,34 @@ mcp.tool()(tools_graph.graph_update_node)
 mcp.tool()(tools_graph.graph_show)
 mcp.tool()(tools_graph.graph_history)
 mcp.tool()(tools_graph.graph_ready)
+mcp.tool(
+    meta={
+        "ui": {"resourceUri": TASK_PROGRESS_RESOURCE_URI},
+        "ui/resourceUri": TASK_PROGRESS_RESOURCE_URI,
+    },
+)(tools_graph.graph_progress_ui)
+mcp.tool(
+    meta={
+        "ui": {
+            "resourceUri": TASK_PROGRESS_RESOURCE_URI,
+            "visibility": ["app"],
+        },
+        "ui/resourceUri": TASK_PROGRESS_RESOURCE_URI,
+    },
+)(tools_graph.graph_progress_refresh)
+
+
+@mcp.resource(
+    TASK_PROGRESS_RESOURCE_URI,
+    name="chronix-task-progress-ui",
+    title="Chronix Task Progress Card",
+    description="Compact inline MCP App card showing Chronix top-level tasks, subtasks, and live progression.",
+    mime_type=MCP_APP_MIME_TYPE,
+    meta={"ui": {"prefersBorder": False}},
+)
+def task_progress_ui_resource() -> str:
+    return TASK_PROGRESS_APP_HTML
+
 
 mcp.tool()(tools_notify.notify_send)
 

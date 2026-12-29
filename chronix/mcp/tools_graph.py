@@ -236,3 +236,47 @@ def graph_ready(project: Optional[str] = None) -> dict[str, Any]:
         return {"ok": True, "count": len(nodes), "nodes": nodes}
     except GraphError as e:
         return command_error(str(e))
+
+
+def graph_progress_ui(
+    root_id: Optional[str] = None,
+    root_task_id: Optional[str] = None,
+    project: Optional[str] = None,
+) -> dict[str, Any]:
+    """Render the inline Chronix Task Progress MCP App card.
+
+    Call immediately after task planning completes so the host displays a
+    compact rounded task/subtask checklist card that auto-refreshes live as
+    subtasks transition through pending, in_progress, blocked, and done.
+    """
+    import sqlite3
+
+    from chronix.core.progress_card import build_progress_snapshot
+
+    try:
+        store = TaskGraphStore()
+        return build_progress_snapshot(
+            store,
+            root_id=root_id,
+            root_task_id=root_task_id,
+            project=project,
+        )
+    except NodeNotFoundError as e:
+        return not_found_error("node", root_id or root_task_id or str(e))
+    except InvalidValueError as e:
+        return validation_error(str(e))
+    except (GraphError, sqlite3.Error, OSError) as e:
+        return command_error(str(e))
+
+
+def graph_progress_refresh(
+    root_id: Optional[str] = None,
+    root_task_id: Optional[str] = None,
+    project: Optional[str] = None,
+) -> dict[str, Any]:
+    """UI-only refresh endpoint called by the Chronix Task Progress MCP App card."""
+    return graph_progress_ui(
+        root_id=root_id,
+        root_task_id=root_task_id,
+        project=project,
+    )
