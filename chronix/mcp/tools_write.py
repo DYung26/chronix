@@ -145,6 +145,10 @@ def _check_duplicate_ref(
             field="ref",
         )
 
+    config = _load_config()
+    if not _has_any_sources(config):
+        return None
+
     from chronix.cli.commands import _context
     from chronix.mcp.tools_read import sync as mcp_sync
 

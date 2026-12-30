@@ -2517,6 +2517,13 @@ def _validate_unique_ref_for_cli(
             f"Invalid ref '{normalized}': ref must not contain ';', '=', or newline characters."
         )
         return False
+    existing_sources = (
+        config.effective_sources()
+        if hasattr(config, "effective_sources")
+        else config.all_sources()
+    )
+    if not existing_sources:
+        return True
     if not _ensure_full_context_for_ref_check(config):
         return False
     conflict = _find_duplicate_ref_task(normalized, exclude_task_id)
@@ -4624,10 +4631,22 @@ def tasks_command(args: list[str]) -> int:
             target_proj = project_filter.strip().lower()
             canonical = taxonomy.canonicalize_project(project_filter).lower()
             matching_names = {target_proj, canonical}
+            if _context.config is not None and hasattr(_context.config, "resolve_project_name"):
+                resolved_proj = _context.config.resolve_project_name(project_filter)
+                if isinstance(resolved_proj, str) and resolved_proj.strip():
+                    matching_names.add(resolved_proj.strip().lower())
+                    matching_names.add(taxonomy.canonicalize_project(resolved_proj).lower())
             for p in _context.projects:
                 pid = (p.project_context.project_id or "").lower()
                 pname = (p.project_context.project_name or "").lower()
-                if pid in matching_names or pname in matching_names:
+                pid_canon = taxonomy.canonicalize_project(pid).lower() if pid else ""
+                pname_canon = taxonomy.canonicalize_project(pname).lower() if pname else ""
+                if (
+                    pid in matching_names
+                    or pname in matching_names
+                    or (pid_canon and pid_canon in matching_names)
+                    or (pname_canon and pname_canon in matching_names)
+                ):
                     if pid:
                         matching_names.add(pid)
                     if pname:

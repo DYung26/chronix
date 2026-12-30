@@ -875,10 +875,22 @@ class WebAppService:
                     target_proj = project.strip().lower()
                     canonical = taxonomy.canonicalize_project(project).lower()
                     matching_names = {target_proj, canonical}
+                    if hasattr(config, "resolve_project_name"):
+                        resolved_proj = config.resolve_project_name(project)
+                        if isinstance(resolved_proj, str) and resolved_proj.strip():
+                            matching_names.add(resolved_proj.strip().lower())
+                            matching_names.add(taxonomy.canonicalize_project(resolved_proj).lower())
                     for p in _context.projects:
                         pid = (p.project_context.project_id or "").lower()
                         pname = (p.project_context.project_name or "").lower()
-                        if pid in matching_names or pname in matching_names:
+                        pid_canon = taxonomy.canonicalize_project(pid).lower() if pid else ""
+                        pname_canon = taxonomy.canonicalize_project(pname).lower() if pname else ""
+                        if (
+                            pid in matching_names
+                            or pname in matching_names
+                            or (pid_canon and pid_canon in matching_names)
+                            or (pname_canon and pname_canon in matching_names)
+                        ):
                             if pid:
                                 matching_names.add(pid)
                             if pname:
