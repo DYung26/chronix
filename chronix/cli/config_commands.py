@@ -328,7 +328,27 @@ def config_add_project_command(args: list[str]) -> int:
             source = LocalFileSourceConfig(file_path=str(canonical_no_proj))
             auto_provisioned_fallback = True
         elif not doc_id and not config.google_docs.default_project_document_id and effective_category == CATEGORY_NON_DIRECTORY:
-            source = LocalFileSourceConfig(file_path=str(config.non_dir_file_path(name)))
+            canonical_non_dir = config.non_dir_file_path(name).resolve()
+            taxonomy = config.get_taxonomy()
+            target_canon = taxonomy.canonicalize_project(name).lower()
+            for existing in config.projects:
+                if taxonomy.canonicalize_project(existing.name).lower() == target_canon:
+                    print_error(
+                        f"Project '{name}' aliases existing configured project '{existing.name}'."
+                    )
+                    return 1
+                for existing_source in existing.sources:
+                    if existing_source.type == "local_files":
+                        try:
+                            existing_resolved = Path(existing_source.file_path).expanduser().resolve()
+                        except OSError:
+                            existing_resolved = Path(existing_source.file_path)
+                        if existing_resolved == canonical_non_dir:
+                            print_error(
+                                f"Fallback file '{canonical_non_dir}' is already owned by project '{existing.name}'."
+                            )
+                            return 1
+            source = LocalFileSourceConfig(file_path=str(canonical_non_dir))
             auto_provisioned_fallback = True
         else:
             effective_doc = doc_id or config.google_docs.default_project_document_id
