@@ -1727,8 +1727,9 @@ class TaskGraphStore:
         *,
         project: Optional[str] = None,
         task_category: Optional[str] = None,
+        root_task_id: Optional[str] = None,
     ) -> list[dict[str, Any]]:
-        """Return pending nodes whose prerequisites are all done and not blocked."""
+        """Return pending executable nodes whose prerequisites are all done and not blocked."""
         try:
             clean_category = validate_task_category(task_category)
         except ValueError as exc:
@@ -1746,6 +1747,11 @@ class TaskGraphStore:
 
         taxonomy = self._taxonomy()
         status_by_id = {n["id"]: n["status"] for n in all_nodes}
+        children_by_parent: dict[str, list[dict[str, Any]]] = {}
+        for n in all_nodes:
+            pid = n.get("parent_id")
+            if pid:
+                children_by_parent.setdefault(pid, []).append(n)
         prereqs_by_node: dict[str, set[str]] = {}
         for edge in all_edges:
             if edge["kind"] == "depends_on":
@@ -1753,9 +1759,22 @@ class TaskGraphStore:
             elif edge["kind"] == "blocks":
                 prereqs_by_node.setdefault(edge["to_id"], set()).add(edge["from_id"])
 
+        clean_root_task_id = root_task_id.strip() if isinstance(root_task_id, str) and root_task_id.strip() else None
+
         ready: list[dict[str, Any]] = []
         for node in all_nodes:
             if node["status"] != "pending":
+                continue
+            # Exclude top-level goal container nodes that have incomplete children not depending on the container itself
+            if node.get("parent_id") is None and node.get("root_task_id"):
+                node_children = children_by_parent.get(node["id"], [])
+                if any(
+                    child["status"] not in ("done", "cancelled", "superseded")
+                    and node["id"] not in prereqs_by_node.get(child["id"], set())
+                    for child in node_children
+                ):
+                    continue
+            if clean_root_task_id is not None and node.get("root_task_id") != clean_root_task_id:
                 continue
             if project is not None and project != "":
                 if not self._node_matches_project(node, project, taxonomy):

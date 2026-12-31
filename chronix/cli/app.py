@@ -392,19 +392,36 @@ class ChronixShell:
         if command_name in _FULL_CONTEXT_COMMANDS:
             sync_command([])
         elif command_name in _TASK_LOOKUP_COMMANDS:
-            doc_token, _ = _parse_edit_flags(args)
-            if doc_token is None:
-                raise ValueError(
-                    f"'{command_name}' requires --source <name> when run as a one-shot "
-                    f"command, since there's no prior sync to resolve the task's project from."
-                )
+            doc_token, remaining = _parse_edit_flags(args)
             from chronix.config import ChronixConfig
 
             config = ChronixConfig.load_or_default()
-            project_name = _resolve_project_token_for_source(doc_token, config)
-            if project_name is None:
-                raise ValueError(f"Unknown source or project: '{doc_token}'")
-            sync_command([project_name])
+            if doc_token is None:
+                resolved_project: str | None = None
+                positional_id = next((tok for tok in remaining if not tok.startswith("-")), None)
+                if positional_id:
+                    try:
+                        from chronix.core.graph import TaskGraphStore
+
+                        store = TaskGraphStore()
+                        graph = store.get_graph()
+                        for node in graph.get("nodes", []):
+                            if node.get("root_task_id") == positional_id and node.get("project"):
+                                cand = _resolve_project_token_for_source(str(node["project"]), config)
+                                if cand:
+                                    resolved_project = cand
+                                    break
+                    except Exception:
+                        resolved_project = None
+                if resolved_project:
+                    sync_command([resolved_project])
+                else:
+                    sync_command([])
+            else:
+                project_name = _resolve_project_token_for_source(doc_token, config)
+                if project_name is None:
+                    raise ValueError(f"Unknown source or project: '{doc_token}'")
+                sync_command([project_name])
         elif command_name in _SINGLE_PROJECT_COMMANDS:
             if args and not args[0].startswith("--") and args[0] != "create":
                 sync_command([args[0]])

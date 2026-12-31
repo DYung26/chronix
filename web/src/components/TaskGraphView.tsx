@@ -29,6 +29,7 @@ import type {
 
 interface TaskGraphViewProps {
   projects: ProjectInfo[];
+  initialRootTaskId?: string;
   refreshKey: number;
   onToast: (kind: "success" | "error" | "info", title: string, detail?: string) => void;
 }
@@ -69,7 +70,7 @@ interface TreeRow {
   depth: number;
 }
 
-export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewProps) {
+export function TaskGraphView({ projects, initialRootTaskId = "", refreshKey, onToast }: TaskGraphViewProps) {
   const [nodes, setNodes] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [summary, setSummary] = useState<GraphSummary | null>(null);
@@ -77,9 +78,17 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
   const [loading, setLoading] = useState(true);
 
   const [projectFilter, setProjectFilter] = useState("");
+  const [categoryFilter, setCategoryFilter] = useState<string>("all");
+  const [rootTaskFilter, setRootTaskFilter] = useState<string>(initialRootTaskId);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [readyOnly, setReadyOnly] = useState(false);
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    if (initialRootTaskId) {
+      setRootTaskFilter(initialRootTaskId);
+    }
+  }, [initialRootTaskId]);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [revisions, setRevisions] = useState<GraphRevision[]>([]);
@@ -116,8 +125,15 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
     setLoading(true);
     try {
       const [graphRes, readyRes] = await Promise.all([
-        api.getGraph({ project: projectFilter || undefined }),
-        api.getReadyGraphNodes(projectFilter || undefined),
+        api.getGraph({
+          project: projectFilter || undefined,
+          taskCategory: categoryFilter !== "all" ? categoryFilter : undefined,
+        }),
+        api.getReadyGraphNodes({
+          project: projectFilter || undefined,
+          taskCategory: categoryFilter !== "all" ? categoryFilter : undefined,
+          rootTaskId: rootTaskFilter || undefined,
+        }),
       ]);
       if (seq !== loadSeqRef.current) return;
       setNodes(graphRes.nodes);
@@ -134,7 +150,7 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
     } finally {
       if (seq === loadSeqRef.current) setLoading(false);
     }
-  }, [projectFilter, onToast]);
+  }, [projectFilter, categoryFilter, rootTaskFilter, onToast]);
 
   useEffect(() => {
     loadGraph();
@@ -189,6 +205,24 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
       childrenMap.set(pKey, list);
     }
 
+    const rootOptionsList = Array.from(
+      new Map(
+        nodes
+          .filter((n) => n.root_task_id)
+          .map((n) => {
+            const rid = n.root_task_id as string;
+            const rootNode = nodes.find((r) => r.root_task_id === rid && !r.parent_id) || n;
+            return [rid, { id: rid, title: rootNode.title, updated_at: rootNode.updated_at }];
+          })
+      ).values()
+    ).sort((a, b) => (b.updated_at || "").localeCompare(a.updated_at || ""));
+
+    // Order top-level roots newest-updated first so freshly planned goals appear at the top
+    const topRoots = (childrenMap.get(null) || []).slice().sort((a, b) =>
+      (b.updated_at || "").localeCompare(a.updated_at || "")
+    );
+    childrenMap.set(null, topRoots);
+
     const ordered: TreeRow[] = [];
     const visited = new Set<string>();
     const walk = (parentId: string | null, depth: number) => {
@@ -207,16 +241,34 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
     }
 
     const needle = query.trim().toLowerCase();
+    void rootOptionsList;
     return ordered.filter(({ node }) => {
+      if (rootTaskFilter && node.root_task_id !== rootTaskFilter) return false;
       if (readyOnly && !readyIds.has(node.id)) return false;
       if (statusFilter !== "all" && node.status !== statusFilter) return false;
       if (needle) {
-        const hay = `${node.title} ${node.id} ${node.project} ${node.assignee || ""} ${node.plan || ""}`.toLowerCase();
+        const hay = `${node.title} ${node.id} ${node.root_task_id || ""} ${node.project} ${node.task_category || ""} ${node.assignee || ""} ${node.plan || ""}`.toLowerCase();
         if (!hay.includes(needle)) return false;
       }
       return true;
     });
-  }, [nodes, nodesById, readyOnly, readyIds, statusFilter, query]);
+  }, [nodes, nodesById, rootTaskFilter, readyOnly, readyIds, statusFilter, query]);
+
+  const rootTaskOptions = useMemo(() => {
+    const map = new Map<string, { id: string; title: string; updated_at: string }>();
+    for (const n of nodes) {
+      if (!n.root_task_id) continue;
+      const existing = map.get(n.root_task_id);
+      if (!existing || !n.parent_id) {
+        map.set(n.root_task_id, {
+          id: n.root_task_id,
+          title: n.title,
+          updated_at: n.updated_at || "",
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+  }, [nodes]);
 
   const projectOptions = useMemo(() => {
     const set = new Set<string>();
@@ -422,6 +474,40 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
         </div>
 
         <select
+          value={rootTaskFilter}
+          onChange={(e) => setRootTaskFilter(e.target.value)}
+          className="max-w-[260px] rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
+          style={{
+            backgroundColor: "var(--bg-input)",
+            borderColor: "var(--border-default)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <option value="">All Top-Level Goals ({rootTaskOptions.length})</option>
+          {rootTaskOptions.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.id} · {r.title.slice(0, 42)}
+            </option>
+          ))}
+        </select>
+
+        <select
+          value={categoryFilter}
+          onChange={(e) => setCategoryFilter(e.target.value)}
+          className="rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
+          style={{
+            backgroundColor: "var(--bg-input)",
+            borderColor: "var(--border-default)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <option value="all">All Categories</option>
+          <option value="directory">Directory</option>
+          <option value="non_directory">Non-Directory</option>
+          <option value="no_project">No Project</option>
+        </select>
+
+        <select
           value={projectFilter}
           onChange={(e) => setProjectFilter(e.target.value)}
           className="rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
@@ -432,6 +518,7 @@ export function TaskGraphView({ projects, refreshKey, onToast }: TaskGraphViewPr
           }}
         >
           <option value="">All Projects</option>
+          <option value="no_project">No Project (Unattached)</option>
           {projectOptions.map((p) => (
             <option key={p} value={p}>
               {p}

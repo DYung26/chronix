@@ -258,13 +258,18 @@ def graph_history(node_id: str) -> dict[str, Any]:
 def graph_ready(
     project: Optional[str] = None,
     task_category: Optional[str] = None,
+    root_task_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """List pending graph nodes whose dependencies are all done (unblocked work)."""
     store, cfg_err = _build_graph_store(include_providers=False)
     if cfg_err is not None or store is None:
         return cfg_err or command_error("Failed to initialize graph store")
     try:
-        nodes = store.get_ready_nodes(project=project, task_category=task_category)
+        nodes = store.get_ready_nodes(
+            project=project,
+            task_category=task_category,
+            root_task_id=root_task_id,
+        )
         return {"ok": True, "count": len(nodes), "nodes": nodes}
     except InvalidValueError as e:
         return validation_error(str(e), field="task_category")

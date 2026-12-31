@@ -4144,10 +4144,10 @@ def _graph_history_command(args: list[str]) -> int:
 def _graph_ready_command(args: list[str]) -> int:
     from chronix.core.graph import GraphError, TaskGraphStore
 
-    usage = "Usage: graph ready [--project <p>] [--category <directory|non_directory|no_project>]"
+    usage = "Usage: graph ready [--project <p>] [--root-task <task_id>] [--category <directory|non_directory|no_project>]"
     try:
         _, flags = _parse_graph_flags(
-            args, value_flags={"--project", "--category", "--task-category"}
+            args, value_flags={"--project", "--root-task", "--category", "--task-category"}
         )
     except ValueError as e:
         print_error(str(e))
@@ -4160,6 +4160,7 @@ def _graph_ready_command(args: list[str]) -> int:
         ready = store.get_ready_nodes(
             project=flags.get("--project"),
             task_category=task_category,
+            root_task_id=flags.get("--root-task"),
         )
     except GraphError as e:
         print_error(str(e))

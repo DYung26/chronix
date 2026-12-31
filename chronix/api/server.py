@@ -320,10 +320,12 @@ def make_handler(
             if path == "/api/graph/ready":
                 project = qs.get("project", [None])[0] or None
                 task_category = qs.get("task_category", [None])[0] or qs.get("category", [None])[0] or None
+                root_task_id = qs.get("root_task_id", [None])[0] or None
                 try:
                     ready = _get_graph_store().get_ready_nodes(
                         project=project,
                         task_category=task_category,
+                        root_task_id=root_task_id,
                     )
                     self._send_json(
                         200,

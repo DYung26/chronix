@@ -90,6 +90,7 @@ export const api = {
 
   listTasks: (opts?: {
     project?: string;
+    task_category?: string;
     status?: string;
     track?: string;
     mode?: string;
@@ -98,6 +99,7 @@ export const api = {
   }) => {
     const params = new URLSearchParams();
     if (opts?.project) params.set("project", opts.project);
+    if (opts?.task_category && opts.task_category !== "all") params.set("task_category", opts.task_category);
     if (opts?.status) params.set("status", opts.status);
     if (opts?.track && opts.track !== "all") params.set("track", opts.track);
     if (opts?.mode && opts.mode !== "all") params.set("mode", opts.mode);
@@ -317,17 +319,24 @@ export const api = {
       body: JSON.stringify({ state, callback_url: callbackUrl }),
     }),
 
-  getGraph: (opts?: { project?: string; rootId?: string }) => {
+  getGraph: (opts?: { project?: string; rootId?: string; taskCategory?: string }) => {
     const params = new URLSearchParams();
     if (opts?.project) params.set("project", opts.project);
     if (opts?.rootId) params.set("root_id", opts.rootId);
+    if (opts?.taskCategory && opts.taskCategory !== "all") params.set("task_category", opts.taskCategory);
     const q = params.toString();
     return request<GraphResponse>(`/api/graph${q ? `?${q}` : ""}`);
   },
 
-  getReadyGraphNodes: (project?: string) => {
+  getReadyGraphNodes: (opts?: string | { project?: string; taskCategory?: string; rootTaskId?: string }) => {
     const params = new URLSearchParams();
-    if (project) params.set("project", project);
+    if (typeof opts === "string") {
+      if (opts) params.set("project", opts);
+    } else if (opts) {
+      if (opts.project) params.set("project", opts.project);
+      if (opts.taskCategory && opts.taskCategory !== "all") params.set("task_category", opts.taskCategory);
+      if (opts.rootTaskId) params.set("root_task_id", opts.rootTaskId);
+    }
     const q = params.toString();
     return request<{ ok: boolean; count: number; nodes: GraphNode[] }>(
       `/api/graph/ready${q ? `?${q}` : ""}`
