@@ -920,9 +920,38 @@ class WebAppService:
                 ]
 
             graph_updated_by_task = _collect_graph_updated_timestamps(graph_store)
+            subtask_summary_by_task: dict[str, dict[str, Any]] = {}
+            if graph_store is not None:
+                try:
+                    g = graph_store.get_graph()
+                    by_root: dict[str, list[dict[str, Any]]] = {}
+                    for n in g.get("nodes", []):
+                        rid = n.get("root_task_id")
+                        if rid:
+                            by_root.setdefault(str(rid), []).append(n)
+                    for rid, rnodes in by_root.items():
+                        root_node = next((n for n in rnodes if not n.get("parent_id")), None)
+                        children = [n for n in rnodes if root_node is None or n["id"] != root_node["id"]]
+                        if not children and root_node is not None:
+                            children = [root_node]
+                        total_c = len(children)
+                        done_c = sum(1 for n in children if n.get("status") == "done")
+                        in_prog_c = sum(1 for n in children if n.get("status") == "in_progress")
+                        blocked_c = sum(1 for n in children if n.get("status") == "blocked" or n.get("is_blocked"))
+                        subtask_summary_by_task[rid] = {
+                            "root_node_id": root_node["id"] if root_node else None,
+                            "total": total_c,
+                            "done": done_c,
+                            "in_progress": in_prog_c,
+                            "blocked": blocked_c,
+                            "percent_complete": round((done_c / total_c) * 100) if total_c else 0,
+                        }
+                except Exception:
+                    subtask_summary_by_task = {}
 
-            serialized = [
-                serialize_rich_task(
+            serialized = []
+            for t in filtered:
+                item = serialize_rich_task(
                     t,
                     queue_position=queue_map.get(t.id) if t.id else None,
                     queue_length=incomplete_count,
@@ -930,8 +959,9 @@ class WebAppService:
                     graph_updated_at=graph_updated_by_task.get(t.id) if t.id else None,
                     recorded_updated_at=self._get_recorded_updated_at(t.id),
                 )
-                for t in filtered
-            ]
+                if t.id and t.id in subtask_summary_by_task:
+                    item["subtask_summary"] = subtask_summary_by_task[t.id]
+                serialized.append(item)
             serialized = _sort_serialized_tasks(serialized, sort)
 
             return {

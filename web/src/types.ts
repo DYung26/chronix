@@ -10,6 +10,16 @@ export type TaskSortOption =
   | "due_date"
   | "title_asc";
 export type DelegationMode = "human" | "provider_agent" | "internal_subagent";
+export type TaskCategory = "directory" | "non_directory" | "no_project";
+
+export interface SubtaskSummary {
+  root_node_id: string | null;
+  total: number;
+  done: number;
+  in_progress: number;
+  blocked: number;
+  percent_complete: number;
+}
 
 export interface OrchestrationProvider {
   name: string;
@@ -34,6 +44,7 @@ export type GraphEdgeKind = "depends_on" | "blocks" | "discovered_from" | "super
 export interface GraphNode {
   id: string;
   project: string;
+  task_category?: TaskCategory;
   root_task_id: string | null;
   parent_id: string | null;
   discovered_from: string | null;
@@ -108,6 +119,8 @@ export interface TaskItem {
   title: string;
   description: string | null;
   project: string | null;
+  task_category?: TaskCategory;
+  subtask_summary?: SubtaskSummary;
   section: string | null;
   document_title: string | null;
   source: string;

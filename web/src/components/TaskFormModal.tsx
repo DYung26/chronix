@@ -292,6 +292,7 @@ export function TaskFormModal({
                       color: "var(--ink-primary)",
                     }}
                   >
+                    <option value="no_project">No Project (Unattached)</option>
                     {projects.map((p) => (
                       <option key={p.name} value={p.name}>
                         {p.name}
@@ -432,6 +433,7 @@ export function TaskFormModal({
                 className="mt-1.5 w-full rounded-lg border px-2.5 py-2 text-xs focus:border-[var(--primary)] focus:outline-none"
                 style={{ backgroundColor: "var(--bg-input)", borderColor: "var(--border-default)", color: "var(--ink-primary)" }}
               >
+                <option value="no_project">No Project (Unattached)</option>
                 {projects.map((p) => (
                   <option key={p.name} value={p.name}>
                     {p.priority !== null ? `P${p.priority} · ` : ""}

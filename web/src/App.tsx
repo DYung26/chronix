@@ -71,6 +71,10 @@ export function App() {
 
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [backlogProject, setBacklogProject] = useState<string>("");
+  const [graphRootTaskId, setGraphRootTaskId] = useState<string>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get("root") || "";
+  });
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -514,6 +518,10 @@ export function App() {
               timezone={tz}
               busyTaskId={busyTaskId}
               onSelectTask={setSelectedTaskId}
+              onOpenTaskGraph={(rootTaskId) => {
+                setGraphRootTaskId(rootTaskId);
+                setView("graph");
+              }}
               onQuickDone={handleQuickDone}
               onQuickUndone={handleQuickUndone}
               onQuickResume={handleQuickResume}
@@ -554,6 +562,7 @@ export function App() {
           {view === "graph" && (
             <TaskGraphView
               projects={projects}
+              initialRootTaskId={graphRootTaskId}
               refreshKey={refreshKey}
               onToast={pushToast}
             />

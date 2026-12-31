@@ -4,6 +4,7 @@ import {
   ArrowUpDown,
   Check,
   Clock,
+  GitBranch,
   Layers,
   Pause,
   Play,
@@ -29,6 +30,7 @@ interface BacklogViewProps {
   timezone: string;
   busyTaskId: string | null;
   onSelectTask: (id: string) => void;
+  onOpenTaskGraph?: (rootTaskId: string) => void;
   onQuickDone: (id: string) => void;
   onQuickUndone: (id: string) => void;
   onQuickResume: (id: string) => void;
@@ -138,6 +140,7 @@ export function BacklogView({
   timezone,
   busyTaskId,
   onSelectTask,
+  onOpenTaskGraph,
   onQuickDone,
   onQuickUndone,
   onQuickResume,
@@ -150,6 +153,7 @@ export function BacklogView({
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<"incomplete" | "complete" | "all">("incomplete");
   const [project, setProject] = useState<string>(initialProject);
+  const [taskCategory, setTaskCategory] = useState<string>("all");
 
   useEffect(() => {
     setProject(initialProject);
@@ -173,6 +177,7 @@ export function BacklogView({
       .listTasks({
         status,
         project: project || undefined,
+        task_category: taskCategory,
         track,
         mode,
         q: query.trim() || undefined,
@@ -188,7 +193,7 @@ export function BacklogView({
     return () => {
       active = false;
     };
-  }, [status, project, track, mode, query, sortBy, refreshKey]);
+  }, [status, project, taskCategory, track, mode, query, sortBy, refreshKey]);
 
   const activeSortMeta =
     SORT_OPTIONS.find((opt) => opt.value === sortBy) ?? SORT_OPTIONS[0];
@@ -341,12 +346,29 @@ export function BacklogView({
           }}
         >
           <option value="">All Projects</option>
+          <option value="no_project">No Project (Unattached)</option>
           {projects.map((p) => (
             <option key={p.name} value={p.name}>
               {p.priority !== null ? `P${p.priority} · ` : ""}
               {p.name}
             </option>
           ))}
+        </select>
+
+        <select
+          value={taskCategory}
+          onChange={(e) => setTaskCategory(e.target.value)}
+          className="rounded-lg border px-2.5 py-1.5 text-xs focus:outline-none cursor-pointer"
+          style={{
+            backgroundColor: "var(--bg-input)",
+            borderColor: "var(--border-default)",
+            color: "var(--ink-primary)",
+          }}
+        >
+          <option value="all">All Categories</option>
+          <option value="directory">Directory</option>
+          <option value="non_directory">Non-Directory</option>
+          <option value="no_project">No Project</option>
         </select>
 
         <select
@@ -541,9 +563,39 @@ export function BacklogView({
                               @{t.ref}
                             </span>
                           )}
+                          {t.subtask_summary && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenTaskGraph?.(t.id);
+                              }}
+                              title="Open Task Graph for this top-level task"
+                              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono-tabular text-[10px] font-semibold transition-colors hover:brightness-110 cursor-pointer"
+                              style={{
+                                backgroundColor: "var(--primary-soft)",
+                                color: "var(--primary)",
+                                border: "1px solid var(--primary-border)",
+                              }}
+                            >
+                              <GitBranch className="h-2.5 w-2.5" />
+                              {t.subtask_summary.done}/{t.subtask_summary.total} subtasks
+                            </button>
+                          )}
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px]" style={{ color: "var(--ink-muted)" }}>
-                          <span>{t.project}</span>
+                          <span>{t.project || "No Project"}</span>
+                          {t.task_category && t.task_category !== "directory" && (
+                            <span
+                              className="rounded px-1.5 py-0.2 font-mono-tabular text-[9px] uppercase"
+                              style={{
+                                backgroundColor: "var(--secondary-soft)",
+                                color: "var(--secondary)",
+                              }}
+                            >
+                              {t.task_category === "no_project" ? "no project" : "non-dir"}
+                            </span>
+                          )}
                           {t.priority !== null && (
                             <span className="font-mono-tabular" style={{ color: "var(--primary)" }}>
                               P{t.priority}
