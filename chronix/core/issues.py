@@ -113,6 +113,8 @@ MUTABLE_FIELDS: tuple[str, ...] = (
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_DERIVED_DEDUP_PREFIX = "fp:"
+_EXPLICIT_DEDUP_PREFIX = "key:"
 
 
 class IssueError(Exception):
@@ -251,10 +253,11 @@ def _dedupe_fingerprint(
     dedup_key: Optional[str],
 ) -> str:
     if isinstance(dedup_key, str) and dedup_key.strip():
-        return f"key:{dedup_key.strip().lower()}"
+        return f"{_EXPLICIT_DEDUP_PREFIX}{dedup_key.strip().lower()}"
     normalized_title = _WHITESPACE_RE.sub(" ", title.strip().lower())
     basis = f"{category}|{project.strip().lower()}|{normalized_title}"
-    return f"fp:{hashlib.sha256(basis.encode('utf-8')).hexdigest()}"
+    digest = hashlib.sha256(basis.encode("utf-8")).hexdigest()
+    return f"{_DERIVED_DEDUP_PREFIX}{digest}"
 
 
 def _merge_lists(existing: list[str], additions: list[str]) -> list[str]:
@@ -431,11 +434,17 @@ class IssueLedgerStore:
         }
 
     @staticmethod
-    def _fetch_issue_or_raise(conn: sqlite3.Connection, issue_id: str) -> dict[str, Any]:
+    def _fetch_row_or_raise(conn: sqlite3.Connection, issue_id: str) -> sqlite3.Row:
         row = conn.execute("SELECT * FROM issues WHERE id = ?", (issue_id,)).fetchone()
         if row is None:
             raise IssueNotFoundError(f"Issue '{issue_id}' not found.")
-        return IssueLedgerStore._row_to_issue(row)
+        return row
+
+    @staticmethod
+    def _fetch_issue_or_raise(conn: sqlite3.Connection, issue_id: str) -> dict[str, Any]:
+        return IssueLedgerStore._row_to_issue(
+            IssueLedgerStore._fetch_row_or_raise(conn, issue_id)
+        )
 
     @staticmethod
     def _db_value(field_name: str, value: Any) -> Any:
@@ -458,6 +467,9 @@ class IssueLedgerStore:
             effective_project, registry_path=self._registry_path
         )
         return effective_project, task_category
+
+    def _dedupe_project_component(self, project: str) -> str:
+        return load_taxonomy(self._registry_path).canonicalize_project(project)
 
     @staticmethod
     def _append_revision(
@@ -551,7 +563,7 @@ class IssueLedgerStore:
         fingerprint = _dedupe_fingerprint(
             title=clean_title,
             category=clean_category,
-            project=effective_project,
+            project=self._dedupe_project_component(effective_project),
             dedup_key=dedup_key,
         )
 
@@ -756,7 +768,9 @@ class IssueLedgerStore:
         now = _utc_now_iso()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            current = self._fetch_issue_or_raise(conn, issue_id)
+            row = self._fetch_row_or_raise(conn, issue_id)
+            current = self._row_to_issue(row)
+            stored_dedup_key = row["dedup_key"]
             proposed = dict(current)
 
             if not isinstance(title, _UnsetType):
@@ -830,11 +844,31 @@ class IssueLedgerStore:
             if not changes:
                 return current
 
+            values_to_update = {
+                field_name: proposed[field_name] for field_name in changes
+            }
+            dedup_inputs_changed = any(
+                field_name in changes for field_name in ("title", "category", "project")
+            )
+            if dedup_inputs_changed and stored_dedup_key.startswith(
+                _DERIVED_DEDUP_PREFIX
+            ):
+                derived_dedup_key = _dedupe_fingerprint(
+                    title=proposed["title"],
+                    category=proposed["category"],
+                    project=self._dedupe_project_component(proposed["project"]),
+                    dedup_key=None,
+                )
+                if derived_dedup_key != stored_dedup_key:
+                    values_to_update["dedup_key"] = derived_dedup_key
+
             next_version = current["version"] + 1
-            assign_clause = ", ".join(f"{field_name} = ?" for field_name in changes)
+            assign_clause = ", ".join(
+                f"{field_name} = ?" for field_name in values_to_update
+            )
             params = [
-                self._db_value(field_name, proposed[field_name])
-                for field_name in changes
+                self._db_value(field_name, value)
+                for field_name, value in values_to_update.items()
             ]
             params.extend([next_version, now, issue_id])
             conn.execute(

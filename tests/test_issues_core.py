@@ -250,6 +250,73 @@ def test_dedup_bumps_occurrence_and_merges_evidence(store: IssueLedgerStore):
     assert no_dedup["id"] != first["id"]
 
 
+def test_update_refreshes_derived_dedup_fingerprint(store: IssueLedgerStore):
+    issue = store.log_issue("Disk latency", category="error", project="chronix")
+    store.update_issue(issue["id"], project="os")
+
+    bumped = store.log_issue("Disk latency", category="error", project="os")
+    assert bumped["id"] == issue["id"]
+    assert bumped["occurrence_count"] == 2
+
+    original = store.log_issue("Disk latency", category="error", project="chronix")
+    assert original["id"] != issue["id"]
+
+    store.update_issue(issue["id"], title="Disk latency spike", category="slowness")
+    retitled = store.log_issue("Disk latency spike", category="slowness", project="os")
+    assert retitled["id"] == issue["id"]
+    assert retitled["occurrence_count"] == 3
+
+    store.update_issue(issue["id"], project="")
+    moved_to_no_project = store.log_issue(
+        "Disk latency spike", category="slowness", project="none"
+    )
+    assert moved_to_no_project["id"] == issue["id"]
+    assert moved_to_no_project["occurrence_count"] == 4
+    assert moved_to_no_project["project"] == ""
+
+
+def test_update_preserves_explicit_dedup_key(store: IssueLedgerStore):
+    first = store.log_issue(
+        "Gateway timeout", category="transient", project="chronix", dedup_key="gw-timeout"
+    )
+    updated = store.update_issue(
+        first["id"],
+        title="Gateway timeout after retries",
+        category="error",
+        project="os",
+    )
+    assert updated["title"] == "Gateway timeout after retries"
+
+    bumped = store.log_issue(
+        "Different wording same key", category="transient", dedup_key="GW-TIMEOUT"
+    )
+    assert bumped["id"] == first["id"]
+    assert bumped["occurrence_count"] == 2
+    assert bumped["category"] == "error"
+    assert bumped["project"] == "os"
+
+
+def test_no_project_aliases_deduplicate_with_omitted_project(store: IssueLedgerStore):
+    omitted = store.log_issue("Orphan observation")
+    aliased = store.log_issue("Orphan observation", project="none")
+    sentinel = store.log_issue("Orphan observation", project="no_project")
+    underscore = store.log_issue("Orphan observation", project="_no_project")
+
+    assert {aliased["id"], sentinel["id"], underscore["id"]} == {omitted["id"]}
+    assert underscore["occurrence_count"] == 4
+    assert omitted["project"] == ""
+    assert aliased["project"] == ""
+    assert sentinel["project"] == ""
+    assert underscore["project"] == ""
+
+    explicit_first = store.log_issue("Alias first", project="none")
+    assert explicit_first["project"] == "no_project"
+    omitted_repeat = store.log_issue("Alias first")
+    assert omitted_repeat["id"] == explicit_first["id"]
+    assert omitted_repeat["project"] == "no_project"
+    assert omitted_repeat["occurrence_count"] == 2
+
+
 def test_explicit_dedup_key_and_terminal_status_behavior(store: IssueLedgerStore):
     first = store.log_issue("Gateway timeout", category="transient", dedup_key="gw-timeout")
     bumped = store.log_issue(
