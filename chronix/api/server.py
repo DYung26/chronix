@@ -90,6 +90,10 @@ def _validate_explicit_issue_id(raw_id: Any) -> str:
         )
     if "/" in clean:
         raise InvalidIssueValueError("issue_id must not contain '/'.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        raise InvalidIssueValueError(
+            "issue_id must not contain control characters."
+        )
     return clean
 
 
@@ -109,9 +113,12 @@ def _parse_strict_int(value: Optional[str], field_name: str) -> Optional[int]:
     if value is None or value == "":
         return None
     try:
-        return int(value)
+        parsed = int(value)
     except ValueError as exc:
         raise InvalidIssueValueError(f"{field_name} must be an integer >= 0.") from exc
+    if parsed < 0:
+        raise InvalidIssueValueError(f"{field_name} must be an integer >= 0.")
+    return parsed
 
 
 def make_handler(
@@ -341,7 +348,12 @@ def make_handler(
                 return
 
             path = urlsplit(self.path).path
-            methods = "GET, OPTIONS" if path == "/api/v1/active-tasks" else "GET, POST, PATCH, DELETE, OPTIONS"
+            if path == "/api/v1/active-tasks":
+                methods = "GET, OPTIONS"
+            elif path == "/api/issues" or path.startswith("/api/issues/"):
+                methods = _ISSUE_METHODS
+            else:
+                methods = "GET, POST, PATCH, DELETE, OPTIONS"
             self.send_response(204)
             self._send_cors_headers(methods=methods)
             self.send_header("Content-Length", "0")
@@ -723,6 +735,9 @@ def make_handler(
                         res = {"ok": True, "issue": issue}
                     except IssueError as exc:
                         res = _issue_error_result(exc)
+                    except Exception as exc:
+                        logger.exception("POST %s failed", path)
+                        res = _issue_error_result(exc)
                     self._send_json(_status_for_result(res, default_ok=201), res, methods=_ISSUE_METHODS)
                     return
 
@@ -743,6 +758,9 @@ def make_handler(
                             issue = _get_issue_store().triage_issue(parts[0], **kwargs)
                             res = {"ok": True, "issue": issue}
                         except IssueError as exc:
+                            res = _issue_error_result(exc)
+                        except Exception as exc:
+                            logger.exception("POST %s failed", path)
                             res = _issue_error_result(exc)
                         self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
                         return
@@ -769,6 +787,9 @@ def make_handler(
                                 )
                                 res = {"ok": True, "issue": issue}
                         except IssueError as exc:
+                            res = _issue_error_result(exc)
+                        except Exception as exc:
+                            logger.exception("POST %s failed", path)
                             res = _issue_error_result(exc)
                         self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
                         return
@@ -1073,6 +1094,9 @@ def make_handler(
                         issue = _get_issue_store().update_issue(parts[0], **kwargs)
                         res = {"ok": True, "issue": issue}
                     except IssueError as exc:
+                        res = _issue_error_result(exc)
+                    except Exception as exc:
+                        logger.exception("PATCH %s failed", path)
                         res = _issue_error_result(exc)
                     self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
                     return

@@ -461,7 +461,7 @@ def test_issue_api_error_status_mapping_and_guards(tmp_path: Path):
 
 def test_reject_reserved_and_invalid_explicit_issue_ids(tmp_path: Path):
     with _issue_api_server(tmp_path) as (base_url, _store):
-        for bad_id in ("stats", "STATS", "  stats  ", "a/b", 123):
+        for bad_id in ("stats", "STATS", "  stats  ", "a/b", "bad\x00id", "bad\nid", 123):
             status, body, _ = _request_json(
                 "POST",
                 f"{base_url}/api/issues",
@@ -471,6 +471,16 @@ def test_reject_reserved_and_invalid_explicit_issue_ids(tmp_path: Path):
             assert body["ok"] is False
             assert body["error"] == "validation_error"
 
+        # OPTIONS preflight reports exact supported issue methods
+        req = Request(
+            f"{base_url}/api/issues",
+            headers={"Origin": "http://localhost:1420"},
+            method="OPTIONS",
+        )
+        with urlopen(req) as resp:
+            assert resp.status == 204
+            assert resp.headers["Access-Control-Allow-Methods"] == "GET, POST, PATCH, OPTIONS"
+
         # Aggregate stats route remains intact and empty
         status, stats, _ = _request_json("GET", f"{base_url}/api/issues/stats")
         assert status == 200
@@ -478,7 +488,7 @@ def test_reject_reserved_and_invalid_explicit_issue_ids(tmp_path: Path):
         assert stats["total"] == 0
 
 
-def test_issue_get_routes_return_json_500_on_storage_failure(tmp_path: Path):
+def test_issue_routes_return_json_500_on_storage_failure(tmp_path: Path):
     class _BrokenIssueStore:
         def get_stats(self):
             raise sqlite3.OperationalError("database is locked")
@@ -489,6 +499,18 @@ def test_issue_get_routes_return_json_500_on_storage_failure(tmp_path: Path):
         def get_issue(self, _issue_id: str):
             raise sqlite3.OperationalError("disk I/O error")
 
+        def log_issue(self, _title: str, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        def update_issue(self, _issue_id: str, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        def triage_issue(self, _issue_id: str, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
+        def promote_issue(self, _issue_id: str, _task_id: str, **_kwargs):
+            raise sqlite3.OperationalError("database is locked")
+
     provider = SimpleNamespace(get_active_tasks=lambda now: [])
     server = ThreadingHTTPServer(
         ("127.0.0.1", 0),
@@ -498,10 +520,20 @@ def test_issue_get_routes_return_json_500_on_storage_failure(tmp_path: Path):
     thread.start()
     try:
         base_url = f"http://127.0.0.1:{server.server_port}"
-        for path in ("/api/issues/stats", "/api/issues", "/api/issues/i_12345678"):
+        cases = [
+            ("GET", "/api/issues/stats", None),
+            ("GET", "/api/issues", None),
+            ("GET", "/api/issues/i_12345678", None),
+            ("POST", "/api/issues", {"title": "Broken write"}),
+            ("PATCH", "/api/issues/i_12345678", {"summary": "Broken patch"}),
+            ("POST", "/api/issues/i_12345678/triage", {"triage_notes": "Broken triage"}),
+            ("POST", "/api/issues/i_12345678/promote", {"task_id": "n_1234"}),
+        ]
+        for method, path, payload in cases:
             status, body, headers = _request_json(
-                "GET",
+                method,
                 f"{base_url}{path}",
+                payload=payload,
                 headers={"Origin": "http://localhost:1420"},
             )
             assert status == 500
