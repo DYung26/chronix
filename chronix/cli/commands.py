@@ -6,6 +6,7 @@ from pathlib import Path
 import json
 import os
 import stat
+import sys
 from zoneinfo import ZoneInfo
 
 from chronix.integrations.google_docs.client import GoogleDocsClient
@@ -33,6 +34,9 @@ from chronix.cli.formatting import (
     print_help_catalog,
     print_status_dashboard,
     print_web_banner,
+    print_issues_table,
+    print_issue_details,
+    print_issue_stats,
     print_error,
     print_warning,
     print_success,
@@ -3608,10 +3612,11 @@ def delete_command(args: list[str]) -> int:
 def _parse_graph_flags(
     args: list[str],
     *,
-    value_flags: set[str],
-    bool_flags: set[str] = frozenset(),
+    value_flags: set[str] | frozenset[str] = frozenset(),
+    bool_flags: set[str] | frozenset[str] = frozenset(),
+    multi_flags: set[str] | frozenset[str] = frozenset(),
 ) -> tuple[list[str], dict[str, Any]]:
-    """Parse --flag value and --bool-flag tokens from args, returning (positionals, flags)."""
+    """Parse --flag value, repeatable multi-flags, and --bool-flag tokens from args."""
     positionals: list[str] = []
     flags: dict[str, Any] = {}
     i = 0
@@ -3620,12 +3625,17 @@ def _parse_graph_flags(
         if token in bool_flags:
             flags[token] = True
             i += 1
+        elif token in multi_flags:
+            if i + 1 >= len(args):
+                raise ValueError(f"{token} requires a value")
+            flags.setdefault(token, []).append(args[i + 1])
+            i += 2
         elif token in value_flags:
             if i + 1 >= len(args):
                 raise ValueError(f"{token} requires a value")
             flags[token] = args[i + 1]
             i += 2
-        elif token.startswith("--"):
+        elif token.startswith("--") or (token.startswith("-") and len(token) > 1):
             raise ValueError(f"Unknown flag: '{token}'")
         else:
             positionals.append(token)
@@ -4737,3 +4747,709 @@ def web_command(args: list[str]) -> int:
     except OSError as e:
         print_error(f"Unable to bind {host}:{port} — {e}")
         return 1
+
+
+def _emit_json(payload: dict[str, Any]) -> int:
+    sys.stdout.write(json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
+    return 0
+
+
+def _collect_list_flag_values(
+    flags: dict[str, Any], singular_flag: str, plural_flag: str
+) -> Optional[list[str]]:
+    if singular_flag not in flags and plural_flag not in flags:
+        return None
+    raw_entries: list[str] = list(flags.get(singular_flag, []))
+    if plural_flag in flags:
+        raw_plural = flags[plural_flag]
+        if raw_plural.strip() in ("", "-"):
+            if not raw_entries:
+                return []
+        else:
+            raw_entries.append(raw_plural)
+    items: list[str] = []
+    seen: set[str] = set()
+    for entry in raw_entries:
+        for part in entry.split(","):
+            item = part.strip()
+            if not item or item == "-" or item in seen:
+                continue
+            seen.add(item)
+            items.append(item)
+    return items
+
+
+def _parse_council_verdict_arg(raw: str) -> Any:
+    stripped = raw.strip()
+    if stripped in ("", "-"):
+        return ""
+    try:
+        return json.loads(stripped)
+    except json.JSONDecodeError:
+        return stripped
+
+
+def _normalize_clearable_text(raw: str) -> str:
+    return "" if raw.strip() == "-" else raw
+
+
+def _parse_int_flag(
+    flags: dict[str, Any], flag_name: str, *, minimum: int = 0
+) -> Optional[int]:
+    if flag_name not in flags:
+        return None
+    try:
+        value = int(flags[flag_name])
+    except ValueError as exc:
+        raise ValueError(f"{flag_name} must be an integer.") from exc
+    if value < minimum:
+        raise ValueError(f"{flag_name} must be >= {minimum}.")
+    return value
+
+
+def _build_issue_store():
+    from chronix.core.issues import IssueLedgerStore
+
+    return IssueLedgerStore(registry_path=_configured_graph_registry_path())
+
+
+def _summarize_issue_stats(issues: list[dict[str, Any]]) -> dict[str, Any]:
+    from chronix.core.issues import VALID_CATEGORIES, VALID_STATUSES, VALID_URGENCIES
+
+    by_status = {value: 0 for value in VALID_STATUSES}
+    by_category = {value: 0 for value in VALID_CATEGORIES}
+    by_urgency = {value: 0 for value in VALID_URGENCIES}
+    by_task_category: dict[str, int] = {
+        "directory": 0,
+        "non_directory": 0,
+        "no_project": 0,
+    }
+    by_project: dict[str, int] = {}
+    total_occurrences = 0
+    for issue in issues:
+        by_status[issue["status"]] += 1
+        by_category[issue["category"]] += 1
+        by_urgency[issue["urgency"]] += 1
+        by_task_category[issue["task_category"]] = (
+            by_task_category.get(issue["task_category"], 0) + 1
+        )
+        project_key = issue["project"] or "no_project"
+        by_project[project_key] = by_project.get(project_key, 0) + 1
+        total_occurrences += issue["occurrence_count"]
+
+    return {
+        "total": len(issues),
+        "total_occurrences": total_occurrences,
+        "by_status": by_status,
+        "by_category": by_category,
+        "by_urgency": by_urgency,
+        "by_task_category": by_task_category,
+        "by_project": by_project,
+    }
+
+
+def _issue_log_command(args: list[str]) -> int:
+    from chronix.core.issues import IssueError
+
+    usage = (
+        "Usage: issue log [<title>] [--title <t>] [--summary <s>] [--details <d>] "
+        "[--proposed-fix <text>] [--why-it-matters <text>] "
+        "[--category <cat>] [--urgency <urg>] [--status <s>] [--project <p>] "
+        "[--source-agent <a>] [--source-session-id <sid>] "
+        "[--evidence-ref <ref>] [--evidence-refs <r1,r2>] "
+        "[--tag <t>] [--tags <t1,t2>] [--dedup-key <key>] [--no-deduplicate] "
+        "[--council-verdict <json|text>] [--triage-notes <text>] "
+        "[--promoted-task-id <id>] [--id <issue_id>] [--actor <actor>] "
+        "[--reason <why>] [--json]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--title",
+                "--summary",
+                "--details",
+                "--proposed-fix",
+                "--why-it-matters",
+                "--category",
+                "--urgency",
+                "--status",
+                "--project",
+                "-p",
+                "--source-agent",
+                "--source-session-id",
+                "--evidence-refs",
+                "--tags",
+                "--dedup-key",
+                "--council-verdict",
+                "--verdict",
+                "--triage-notes",
+                "--notes",
+                "--promoted-task-id",
+                "--id",
+                "--actor",
+                "--reason",
+            },
+            bool_flags={"--no-deduplicate", "--no-dedupe", "--json", "-h", "--help"},
+            multi_flags={"--evidence-ref", "--tag"},
+        )
+    except ValueError as exc:
+        print_error(str(exc))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if flags.get("--help") or flags.get("-h"):
+        console.print(f"[dim]{usage}[/dim]")
+        return 0
+
+    positional_title = " ".join(positionals).strip()
+    flag_title = flags.get("--title", "").strip()
+    if positional_title and flag_title:
+        print_error("Provide the title either positionally or via --title, not both.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+    title = positional_title or flag_title
+    if not title:
+        print_error("Title is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    kwargs: dict[str, Any] = {
+        "summary": flags.get("--summary", ""),
+        "details": flags.get("--details", ""),
+        "proposed_fix": flags.get("--proposed-fix", ""),
+        "why_it_matters": flags.get("--why-it-matters", ""),
+        "category": flags.get("--category", "other"),
+        "urgency": flags.get("--urgency", "medium"),
+        "status": flags.get("--status", "open"),
+        "project": flags.get("--project", flags.get("-p", "")),
+        "source_agent": flags.get("--source-agent", ""),
+        "source_session_id": flags.get("--source-session-id", ""),
+        "evidence_refs": _collect_list_flag_values(flags, "--evidence-ref", "--evidence-refs"),
+        "tags": _collect_list_flag_values(flags, "--tag", "--tags"),
+        "dedup_key": flags.get("--dedup-key"),
+        "deduplicate": not bool(flags.get("--no-deduplicate") or flags.get("--no-dedupe")),
+        "triage_notes": flags.get("--triage-notes", flags.get("--notes", "")),
+        "promoted_task_id": flags.get("--promoted-task-id", ""),
+        "issue_id": flags.get("--id"),
+        "actor": flags.get("--actor", "user"),
+        "reason": flags.get("--reason", ""),
+    }
+    raw_verdict = flags.get("--council-verdict", flags.get("--verdict"))
+    if raw_verdict is not None:
+        kwargs["council_verdict"] = _parse_council_verdict_arg(raw_verdict)
+
+    try:
+        issue = _build_issue_store().log_issue(title, **kwargs)
+    except IssueError as exc:
+        print_error(str(exc))
+        return 1
+
+    if flags.get("--json"):
+        return _emit_json({"ok": True, "issue": issue})
+
+    if issue["occurrence_count"] > 1:
+        print_success(
+            f"Deduplicated into existing issue [{issue['id']}] {issue['title']} "
+            f"(occurrences={issue['occurrence_count']}, v{issue['version']})"
+        )
+    else:
+        print_success(
+            f"Logged issue [{issue['id']}] {issue['title']} "
+            f"(category={issue['category']}, urgency={issue['urgency']}, status={issue['status']})"
+        )
+    return 0
+
+
+def _issue_list_command(args: list[str]) -> int:
+    from chronix.core.issues import IssueError
+
+    usage = (
+        "Usage: issue list [--project <p>] [--category <cat>] [--urgency <urg>] "
+        "[--status <s>] [--task-category <tc>] [--source-agent <a>] [--tag <t>] "
+        "[--search <q>] [--limit <N>] [--offset <N>] [--json]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--project",
+                "-p",
+                "--category",
+                "--urgency",
+                "--status",
+                "--task-category",
+                "--source-agent",
+                "--tag",
+                "--search",
+                "-q",
+                "--limit",
+                "--offset",
+            },
+            bool_flags={"--json", "-h", "--help"},
+        )
+        if positionals:
+            raise ValueError(f"Unexpected argument(s): {' '.join(positionals)}")
+        limit = _parse_int_flag(flags, "--limit", minimum=0)
+        offset = _parse_int_flag(flags, "--offset", minimum=0)
+    except ValueError as exc:
+        print_error(str(exc))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if flags.get("--help") or flags.get("-h"):
+        console.print(f"[dim]{usage}[/dim]")
+        return 0
+
+    try:
+        issues = _build_issue_store().list_issues(
+            status=flags.get("--status"),
+            category=flags.get("--category"),
+            urgency=flags.get("--urgency"),
+            project=flags.get("--project", flags.get("-p")),
+            task_category=flags.get("--task-category"),
+            source_agent=flags.get("--source-agent"),
+            tag=flags.get("--tag"),
+            search=flags.get("--search", flags.get("-q")),
+            limit=limit,
+            offset=offset if offset is not None else 0,
+        )
+    except IssueError as exc:
+        print_error(str(exc))
+        return 1
+
+    if flags.get("--json"):
+        return _emit_json({"ok": True, "issues": issues, "count": len(issues)})
+
+    print_issues_table(issues)
+    return 0
+
+
+def _issue_show_command(args: list[str]) -> int:
+    from chronix.core.issues import IssueError
+
+    usage = "Usage: issue show <id> [--history] [--json]"
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            bool_flags={"--history", "--json", "-h", "--help"},
+        )
+        if len(positionals) > 1:
+            raise ValueError("issue show accepts a single issue ID")
+    except ValueError as exc:
+        print_error(str(exc))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if flags.get("--help") or flags.get("-h"):
+        console.print(f"[dim]{usage}[/dim]")
+        return 0
+
+    if not positionals:
+        print_error("Issue ID is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    issue_id = positionals[0]
+    store = _build_issue_store()
+    try:
+        issue = store.get_issue(issue_id)
+        if issue is None:
+            print_error(f"Issue '{issue_id}' not found.")
+            return 1
+        revisions = store.get_history(issue_id)
+    except IssueError as exc:
+        print_error(str(exc))
+        return 1
+
+    if flags.get("--json"):
+        return _emit_json({"ok": True, "issue": issue, "revisions": revisions})
+
+    print_issue_details(issue, revisions)
+    return 0
+
+
+def _issue_update_command(args: list[str]) -> int:
+    from chronix.core.issues import IssueError
+
+    usage = (
+        "Usage: issue update <id> [--title <t>] [--summary <s>] [--details <d>] "
+        "[--proposed-fix <text>] [--why-it-matters <text>] "
+        "[--category <cat>] [--urgency <urg>] [--status <s>] [--project <p>] "
+        "[--source-agent <a>] [--source-session-id <sid>] "
+        "[--evidence-ref <ref>] [--evidence-refs <r1,r2>] "
+        "[--tag <t>] [--tags <t1,t2>] [--occurrence-count <N>] "
+        "[--council-verdict <json|text>] [--triage-notes <text>] "
+        "[--promoted-task-id <id>] [--actor <actor>] [--reason <why>] [--json]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--title",
+                "--summary",
+                "--details",
+                "--proposed-fix",
+                "--why-it-matters",
+                "--category",
+                "--urgency",
+                "--status",
+                "--project",
+                "-p",
+                "--source-agent",
+                "--source-session-id",
+                "--evidence-refs",
+                "--tags",
+                "--occurrence-count",
+                "--council-verdict",
+                "--verdict",
+                "--triage-notes",
+                "--notes",
+                "--promoted-task-id",
+                "--actor",
+                "--reason",
+            },
+            bool_flags={"--json", "-h", "--help"},
+            multi_flags={"--evidence-ref", "--tag"},
+        )
+        if len(positionals) > 1:
+            raise ValueError("issue update accepts a single issue ID")
+        occurrence_count = _parse_int_flag(flags, "--occurrence-count", minimum=1)
+    except ValueError as exc:
+        print_error(str(exc))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if flags.get("--help") or flags.get("-h"):
+        console.print(f"[dim]{usage}[/dim]")
+        return 0
+
+    if not positionals:
+        print_error("Issue ID is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    issue_id = positionals[0]
+    kwargs: dict[str, Any] = {
+        "actor": flags.get("--actor", "user"),
+        "reason": flags.get("--reason", ""),
+    }
+    if "--title" in flags:
+        kwargs["title"] = flags["--title"]
+    for flag_name, field_name in (
+        ("--summary", "summary"),
+        ("--details", "details"),
+        ("--proposed-fix", "proposed_fix"),
+        ("--why-it-matters", "why_it_matters"),
+        ("--source-agent", "source_agent"),
+        ("--source-session-id", "source_session_id"),
+        ("--promoted-task-id", "promoted_task_id"),
+    ):
+        if flag_name in flags:
+            kwargs[field_name] = _normalize_clearable_text(flags[flag_name])
+    if "--triage-notes" in flags or "--notes" in flags:
+        kwargs["triage_notes"] = _normalize_clearable_text(
+            flags.get("--triage-notes", flags.get("--notes", ""))
+        )
+    if "--category" in flags:
+        kwargs["category"] = flags["--category"]
+    if "--urgency" in flags:
+        kwargs["urgency"] = flags["--urgency"]
+    if "--status" in flags:
+        kwargs["status"] = flags["--status"]
+    if "--project" in flags or "-p" in flags:
+        kwargs["project"] = _normalize_clearable_text(
+            flags.get("--project", flags.get("-p", ""))
+        )
+    evidence_refs = _collect_list_flag_values(flags, "--evidence-ref", "--evidence-refs")
+    if evidence_refs is not None:
+        kwargs["evidence_refs"] = evidence_refs
+    tags = _collect_list_flag_values(flags, "--tag", "--tags")
+    if tags is not None:
+        kwargs["tags"] = tags
+    if occurrence_count is not None:
+        kwargs["occurrence_count"] = occurrence_count
+    if "--council-verdict" in flags or "--verdict" in flags:
+        kwargs["council_verdict"] = _parse_council_verdict_arg(
+            flags.get("--council-verdict", flags.get("--verdict", ""))
+        )
+
+    try:
+        issue = _build_issue_store().update_issue(issue_id, **kwargs)
+    except IssueError as exc:
+        print_error(str(exc))
+        return 1
+
+    if flags.get("--json"):
+        return _emit_json({"ok": True, "issue": issue})
+
+    print_success(
+        f"Updated issue [{issue['id']}] {issue['title']} "
+        f"[status={issue['status']}, urgency={issue['urgency']}, v{issue['version']}]"
+    )
+    return 0
+
+
+def _issue_triage_command(args: list[str]) -> int:
+    from chronix.core.issues import IssueError
+
+    usage = (
+        "Usage: issue triage <id> [--council-verdict <json|text>] [--triage-notes <text>] "
+        "[--urgency <urg>] [--category <cat>] [--proposed-fix <text>] "
+        "[--status <s>] [--actor <actor>] [--reason <why>] [--json]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--council-verdict",
+                "--verdict",
+                "--triage-notes",
+                "--notes",
+                "--urgency",
+                "--category",
+                "--proposed-fix",
+                "--status",
+                "--actor",
+                "--reason",
+            },
+            bool_flags={"--json", "-h", "--help"},
+        )
+        if len(positionals) > 1:
+            raise ValueError("issue triage accepts a single issue ID")
+    except ValueError as exc:
+        print_error(str(exc))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if flags.get("--help") or flags.get("-h"):
+        console.print(f"[dim]{usage}[/dim]")
+        return 0
+
+    if not positionals:
+        print_error("Issue ID is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    issue_id = positionals[0]
+    kwargs: dict[str, Any] = {}
+    if "--council-verdict" in flags or "--verdict" in flags:
+        kwargs["council_verdict"] = _parse_council_verdict_arg(
+            flags.get("--council-verdict", flags.get("--verdict", ""))
+        )
+    if "--triage-notes" in flags or "--notes" in flags:
+        kwargs["triage_notes"] = _normalize_clearable_text(
+            flags.get("--triage-notes", flags.get("--notes", ""))
+        )
+    if "--urgency" in flags:
+        kwargs["urgency"] = flags["--urgency"]
+    if "--category" in flags:
+        kwargs["category"] = flags["--category"]
+    if "--proposed-fix" in flags:
+        kwargs["proposed_fix"] = _normalize_clearable_text(flags["--proposed-fix"])
+    if "--status" in flags:
+        kwargs["status"] = flags["--status"]
+    if "--actor" in flags:
+        kwargs["actor"] = flags["--actor"]
+    if "--reason" in flags:
+        kwargs["reason"] = flags["--reason"]
+
+    try:
+        issue = _build_issue_store().triage_issue(issue_id, **kwargs)
+    except IssueError as exc:
+        print_error(str(exc))
+        return 1
+
+    if flags.get("--json"):
+        return _emit_json({"ok": True, "issue": issue})
+
+    print_success(
+        f"Triaged issue [{issue['id']}] {issue['title']} "
+        f"[status={issue['status']}, urgency={issue['urgency']}, v{issue['version']}]"
+    )
+    return 0
+
+
+def _issue_promote_command(args: list[str]) -> int:
+    from chronix.core.issues import IssueError
+
+    usage = (
+        "Usage: issue promote <id> [<task_id>] [--task-id <task_id>] "
+        "[--triage-notes <text>] [--council-verdict <json|text>] "
+        "[--actor <actor>] [--reason <why>] [--json]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--task-id",
+                "--triage-notes",
+                "--notes",
+                "--council-verdict",
+                "--verdict",
+                "--actor",
+                "--reason",
+            },
+            bool_flags={"--json", "-h", "--help"},
+        )
+        if len(positionals) > 2:
+            raise ValueError("issue promote accepts at most <id> and <task_id>")
+    except ValueError as exc:
+        print_error(str(exc))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if flags.get("--help") or flags.get("-h"):
+        console.print(f"[dim]{usage}[/dim]")
+        return 0
+
+    if not positionals:
+        print_error("Issue ID is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    issue_id = positionals[0]
+    pos_task_id = positionals[1] if len(positionals) > 1 else None
+    flag_task_id = flags.get("--task-id")
+    if pos_task_id and flag_task_id:
+        print_error("Provide task ID either positionally or via --task-id, not both.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+    task_id = pos_task_id or flag_task_id
+    if not task_id:
+        print_error("Task ID is required (pass <task_id> or --task-id <task_id>).")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    kwargs: dict[str, Any] = {}
+    if "--triage-notes" in flags or "--notes" in flags:
+        kwargs["triage_notes"] = _normalize_clearable_text(
+            flags.get("--triage-notes", flags.get("--notes", ""))
+        )
+    if "--council-verdict" in flags or "--verdict" in flags:
+        kwargs["council_verdict"] = _parse_council_verdict_arg(
+            flags.get("--council-verdict", flags.get("--verdict", ""))
+        )
+    if "--actor" in flags:
+        kwargs["actor"] = flags["--actor"]
+    if "--reason" in flags:
+        kwargs["reason"] = flags["--reason"]
+
+    try:
+        issue = _build_issue_store().promote_issue(issue_id, task_id, **kwargs)
+    except IssueError as exc:
+        print_error(str(exc))
+        return 1
+
+    if flags.get("--json"):
+        return _emit_json({"ok": True, "issue": issue})
+
+    print_success(
+        f"Promoted issue [{issue['id']}] -> task {issue['promoted_task_id']} [v{issue['version']}]"
+    )
+    return 0
+
+
+def _issue_stats_command(args: list[str]) -> int:
+    from chronix.core.issues import IssueError
+
+    usage = (
+        "Usage: issue stats [--project <p>] [--category <cat>] [--urgency <urg>] "
+        "[--status <s>] [--task-category <tc>] [--json]"
+    )
+    try:
+        positionals, flags = _parse_graph_flags(
+            args,
+            value_flags={
+                "--project",
+                "-p",
+                "--category",
+                "--urgency",
+                "--status",
+                "--task-category",
+            },
+            bool_flags={"--json", "-h", "--help"},
+        )
+        if positionals:
+            raise ValueError(f"Unexpected argument(s): {' '.join(positionals)}")
+    except ValueError as exc:
+        print_error(str(exc))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if flags.get("--help") or flags.get("-h"):
+        console.print(f"[dim]{usage}[/dim]")
+        return 0
+
+    project = flags.get("--project", flags.get("-p"))
+    category = flags.get("--category")
+    urgency = flags.get("--urgency")
+    status = flags.get("--status")
+    task_category = flags.get("--task-category")
+
+    store = _build_issue_store()
+    try:
+        if any(val is not None for val in (project, category, urgency, status, task_category)):
+            filtered = store.list_issues(
+                project=project,
+                category=category,
+                urgency=urgency,
+                status=status,
+                task_category=task_category,
+            )
+            stats = _summarize_issue_stats(filtered)
+        else:
+            stats = store.get_stats()
+    except IssueError as exc:
+        print_error(str(exc))
+        return 1
+
+    if flags.get("--json"):
+        return _emit_json({"ok": True, "stats": stats})
+
+    print_issue_stats(stats)
+    return 0
+
+
+def issue_command(args: list[str]) -> int:
+    """
+    Issue command: Log, inspect, triage, promote, and summarize durable issues.
+
+    Subcommands:
+      issue log     Log a new issue or deduplicate into an active match
+      issue list    List and filter issues
+      issue show    Show full issue details and revision history
+      issue update  Update mutable issue fields
+      issue triage  Record council triage verdict and notes
+      issue promote Promote an issue to a Chronix task
+      issue stats   Show aggregate issue counts
+    """
+    if not args or args[0] in ("-h", "--help", "help"):
+        console.print("[bold]Usage:[/bold]")
+        console.print("  issue log [<title>] [--title <t>] [--category <cat>] [--urgency <urg>] [--project <p>] [--json]")
+        console.print("  issue list [--project <p>] [--category <cat>] [--urgency <urg>] [--status <s>] [--json]")
+        console.print("  issue show <id> [--history] [--json]")
+        console.print("  issue update <id> [--title <t>] [--status <s>] [--urgency <urg>] [--category <cat>] [--json]")
+        console.print("  issue triage <id> [--council-verdict <json|text>] [--triage-notes <text>] [--urgency <urg>] [--json]")
+        console.print("  issue promote <id> [<task_id> | --task-id <task_id>] [--triage-notes <text>] [--json]")
+        console.print("  issue stats [--project <p>] [--category <cat>] [--urgency <urg>] [--status <s>] [--json]")
+        return 0
+
+    subcmd, rest = args[0], args[1:]
+    handlers = {
+        "log": _issue_log_command,
+        "list": _issue_list_command,
+        "show": _issue_show_command,
+        "update": _issue_update_command,
+        "triage": _issue_triage_command,
+        "promote": _issue_promote_command,
+        "stats": _issue_stats_command,
+    }
+    handler = handlers.get(subcmd)
+    if handler is None:
+        print_error(
+            f"Unknown issue subcommand: '{subcmd}'. "
+            "Expected: log, list, show, update, triage, promote, stats"
+        )
+        return 1
+    return handler(rest)

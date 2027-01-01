@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Any, Optional
 
 from rich import box
 from rich.console import Console, Group
@@ -960,6 +960,7 @@ def print_help_catalog() -> None:
                 ("conflicts", "Inspect cross-source task conflicts"),
                 ("blocks [pause|resume <name|kind|all>]", "View or toggle session time blocks"),
                 ("graph <add|update|show|history|ready> ...", "Manage progressive subtask DAGs and history"),
+                ("issue <log|list|show|update|triage|...>", "Log, inspect, triage, and promote agent issues"),
                 ("notify <status|send> ...", "Check Notify WhatsApp gateway or send alert"),
                 ("config <init|show|path|validate|reload>", "Manage ~/.config/chronix/config.toml"),
             ],
@@ -1010,4 +1011,217 @@ def print_section_header(text: str) -> None:
     """Print a section header."""
     console.print()
     console.print(f"[ink.bold]{escape(text)}[/ink.bold]")
+    console.print()
+
+
+_ISSUE_STATUS_STYLES: dict[str, str] = {
+    "open": "primary",
+    "triaged": "secondary",
+    "promoted": "ok",
+    "resolved": "live",
+    "wont_fix": "muted",
+    "duplicate": "subtle",
+}
+
+_ISSUE_URGENCY_STYLES: dict[str, str] = {
+    "critical": "danger.bold",
+    "high": "warn.bold",
+    "medium": "primary",
+    "low": "muted",
+    "petty": "subtle",
+}
+
+
+def _styled_choice(value: str, styles: dict[str, str], default_style: str = "ink") -> str:
+    style = styles.get(value, default_style)
+    return f"[{style}]{escape(value)}[/{style}]"
+
+
+def _format_verdict_text(verdict: Any) -> str:
+    if verdict in ("", None):
+        return ""
+    if isinstance(verdict, str):
+        return verdict
+    import json
+
+    return json.dumps(verdict, ensure_ascii=False, sort_keys=True)
+
+
+def print_issues_table(issues: list[dict]) -> None:
+    """Render a list of issues in a Rich horological table."""
+    console.print()
+    if not issues:
+        print_info("No issues match your filters.")
+        console.print()
+        return
+
+    table = Table(
+        box=box.SIMPLE_HEAVY,
+        border_style="#4c515d",
+        header_style="muted",
+        padding=(0, 1),
+        expand=True,
+    )
+    table.add_column("ID", style="primary", no_wrap=True)
+    table.add_column("Status", no_wrap=True)
+    table.add_column("Urgency", no_wrap=True)
+    table.add_column("Category", style="secondary", no_wrap=True)
+    table.add_column("Project", style="muted", max_width=20, overflow="ellipsis", no_wrap=True)
+    table.add_column("Occ", style="ink", justify="right", no_wrap=True)
+    table.add_column("Title", style="ink", min_width=20, ratio=2, overflow="ellipsis", no_wrap=True)
+    table.add_column("Ver", style="subtle", justify="right", no_wrap=True)
+
+    for issue in issues:
+        proj_label = issue.get("project") or issue.get("task_category") or "—"
+        title = issue.get("title") or ""
+        if len(title) > 64:
+            title = title[:61] + "…"
+        table.add_row(
+            escape(str(issue.get("id", "—"))),
+            _styled_choice(str(issue.get("status", "open")), _ISSUE_STATUS_STYLES),
+            _styled_choice(str(issue.get("urgency", "medium")), _ISSUE_URGENCY_STYLES),
+            escape(str(issue.get("category", "other"))),
+            escape(str(proj_label)),
+            f"×{issue.get('occurrence_count', 1)}",
+            escape(title),
+            f"v{issue.get('version', 1)}",
+        )
+
+    console.print(table)
+    console.print(f"[muted]{len(issues)} issue(s).[/muted]")
+    console.print()
+
+
+def print_issue_details(issue: dict, revisions: list[dict]) -> None:
+    """Render a detailed issue dossier and its append-only revision timeline."""
+    console.print()
+
+    grid = Table.grid(padding=(0, 3))
+    grid.add_column(style="muted", no_wrap=True)
+    grid.add_column(style="ink")
+
+    grid.add_row("ID", f"[primary.bold]{escape(str(issue['id']))}[/primary.bold]")
+    grid.add_row("Status", _styled_choice(str(issue["status"]), _ISSUE_STATUS_STYLES))
+    grid.add_row("Urgency", _styled_choice(str(issue["urgency"]), _ISSUE_URGENCY_STYLES))
+    grid.add_row("Category", f"[secondary]{escape(str(issue['category']))}[/secondary]")
+
+    project_label = issue.get("project") or "—"
+    grid.add_row(
+        "Project",
+        f"{escape(str(project_label))} [muted]({escape(str(issue.get('task_category', 'no_project')))})[/muted]",
+    )
+    grid.add_row(
+        "Occurrences",
+        f"{issue.get('occurrence_count', 1)}  [muted]·  version v{issue.get('version', 1)}[/muted]",
+    )
+
+    if issue.get("source_agent") or issue.get("source_session_id"):
+        agent = issue.get("source_agent") or "—"
+        sess = issue.get("source_session_id")
+        source_val = f"{escape(agent)}" + (f" [muted](session: {escape(sess)})[/muted]" if sess else "")
+        grid.add_row("Source", source_val)
+
+    if issue.get("promoted_task_id"):
+        grid.add_row("Promoted Task", f"[ok]{escape(str(issue['promoted_task_id']))}[/ok]")
+    if issue.get("tags"):
+        grid.add_row("Tags", ", ".join(escape(str(t)) for t in issue["tags"]))
+    if issue.get("evidence_refs"):
+        grid.add_row("Evidence", ", ".join(escape(str(r)) for r in issue["evidence_refs"]))
+
+    verdict_str = _format_verdict_text(issue.get("council_verdict"))
+    if verdict_str:
+        grid.add_row("Verdict", escape(verdict_str))
+    if issue.get("triage_notes"):
+        grid.add_row("Triage Notes", escape(str(issue["triage_notes"])))
+
+    grid.add_row("Created", f"[muted]{escape(str(issue.get('created_at', '')))}[/muted]")
+    grid.add_row("Updated", f"[muted]{escape(str(issue.get('updated_at', '')))}[/muted]")
+
+    body_parts: list[Any] = [grid]
+    for label, field in (
+        ("Summary", "summary"),
+        ("Details", "details"),
+        ("Proposed Fix", "proposed_fix"),
+        ("Why It Matters", "why_it_matters"),
+    ):
+        value = issue.get(field)
+        if value:
+            body_parts.append(Text(""))
+            section = Text()
+            section.append(f"{label}\n", style="muted")
+            section.append(str(value), style="ink")
+            body_parts.append(section)
+
+    urgency = str(issue.get("urgency", "medium"))
+    border_style = (
+        "#f05252"
+        if urgency == "critical"
+        else "#f59e0b"
+        if urgency == "high"
+        else "#e89b3c"
+    )
+    console.print(
+        Panel(
+            Group(*body_parts),
+            title=f"[ink.bold]{escape(str(issue['title']))}[/ink.bold]",
+            title_align="left",
+            border_style=border_style,
+            box=box.ROUNDED,
+            padding=(1, 2),
+        )
+    )
+
+    if revisions:
+        console.print(f"[bold]Revision history ({len(revisions)}):[/bold]")
+        for rev in revisions:
+            reason_part = f" — {escape(str(rev['reason']))}" if rev.get("reason") else ""
+            console.print(
+                f"  [cyan]v{rev['version']}[/cyan] [dim]{escape(str(rev['changed_at']))}[/dim] "
+                f"({escape(str(rev['actor']))}){reason_part}"
+            )
+            for field_name, diff in (rev.get("changes") or {}).items():
+                old_val = diff.get("from")
+                new_val = diff.get("to")
+                console.print(f"      {field_name}: {old_val!r} → {new_val!r}", markup=False)
+        console.print()
+
+
+def print_issue_stats(stats: dict) -> None:
+    """Render aggregate issue ledger statistics using Rich tables."""
+    console.print()
+    header = Text()
+    header.append("◐ ", style="primary.bold")
+    header.append("Issue Ledger Stats", style="ink.bold")
+    header.append(f"  ·  {stats.get('total', 0)} issue(s)", style="primary.bold")
+    header.append(f"  ·  {stats.get('total_occurrences', 0)} total occurrence(s)", style="muted")
+    console.print(header)
+    console.print(Rule(style="subtle"))
+
+    def _render_bucket_table(title: str, mapping: dict[str, int], style_map: Optional[dict[str, str]] = None) -> None:
+        table = Table(
+            title=title,
+            title_style="primary.bold",
+            title_justify="left",
+            box=box.SIMPLE_HEAVY,
+            border_style="#4c515d",
+            header_style="muted",
+            padding=(0, 1),
+        )
+        table.add_column("Key", no_wrap=True)
+        table.add_column("Count", justify="right", style="ink.bold", no_wrap=True)
+        if not mapping:
+            table.add_row("[muted](none)[/muted]", "0")
+        else:
+            for key, count in mapping.items():
+                label = _styled_choice(key, style_map) if style_map else escape(str(key))
+                table.add_row(label, str(count))
+        console.print(table)
+
+    _render_bucket_table("By Status", stats.get("by_status", {}), _ISSUE_STATUS_STYLES)
+    _render_bucket_table("By Urgency", stats.get("by_urgency", {}), _ISSUE_URGENCY_STYLES)
+    _render_bucket_table("By Category", stats.get("by_category", {}))
+    _render_bucket_table("By Task Category", stats.get("by_task_category", {}))
+    by_project = stats.get("by_project", {})
+    sorted_projects = dict(sorted(by_project.items(), key=lambda item: (-item[1], item[0])))
+    _render_bucket_table("By Project", sorted_projects)
     console.print()
