@@ -121,6 +121,14 @@ def _parse_strict_int(value: Optional[str], field_name: str) -> Optional[int]:
     return parsed
 
 
+def _get_qs_param(qs: dict[str, list[str]], key: str) -> Optional[str]:
+    vals = qs.get(key)
+    if not vals:
+        return None
+    val = vals[0]
+    return val if val else None
+
+
 def make_handler(
     provider: ActiveTaskProvider,
     web_service: Optional[WebAppService] = None,
@@ -150,30 +158,28 @@ def make_handler(
         return store_holder["store"]
 
     def _get_issue_store() -> IssueLedgerStore:
-        store = issue_store_holder["store"]
-        if store is not None:
-            return store
         with issue_store_lock:
-            if issue_store_holder["store"] is None:
-                try:
-                    registry_path = service._config().taxonomy.registry_path
-                except Exception:
-                    registry_path = None
-                if getattr(service, "demo_mode", False):
-                    demo_issue_dir = Path(
-                        tempfile.mkdtemp(prefix="chronix-demo-issues-")
-                    )
-                    atexit.register(
-                        lambda d=demo_issue_dir: shutil.rmtree(d, ignore_errors=True)
-                    )
-                    issue_store_holder["store"] = IssueLedgerStore(
-                        db_path=demo_issue_dir / "issues.db",
-                        registry_path=registry_path,
-                    )
-                else:
-                    issue_store_holder["store"] = IssueLedgerStore(
-                        registry_path=registry_path
-                    )
+            if issue_store_holder["store"] is not None:
+                return issue_store_holder["store"]
+            try:
+                registry_path = service._config().taxonomy.registry_path
+            except Exception:
+                registry_path = None
+            if getattr(service, "demo_mode", False):
+                demo_issue_dir = Path(
+                    tempfile.mkdtemp(prefix="chronix-demo-issues-")
+                )
+                atexit.register(
+                    lambda d=demo_issue_dir: shutil.rmtree(d, ignore_errors=True)
+                )
+                issue_store_holder["store"] = IssueLedgerStore(
+                    db_path=demo_issue_dir / "issues.db",
+                    registry_path=registry_path,
+                )
+            else:
+                issue_store_holder["store"] = IssueLedgerStore(
+                    registry_path=registry_path
+                )
             return issue_store_holder["store"]
 
     class ChronixAPIHandler(BaseHTTPRequestHandler):
@@ -474,17 +480,17 @@ def make_handler(
 
             if path == "/api/issues":
                 try:
-                    limit = _parse_strict_int(qs.get("limit", [None])[0], "limit")
-                    offset = _parse_strict_int(qs.get("offset", [None])[0], "offset")
+                    limit = _parse_strict_int(_get_qs_param(qs, "limit"), "limit")
+                    offset = _parse_strict_int(_get_qs_param(qs, "offset"), "offset")
                     issues = _get_issue_store().list_issues(
-                        status=qs.get("status", [None])[0] or None,
-                        category=qs.get("category", [None])[0] or None,
-                        urgency=qs.get("urgency", [None])[0] or None,
-                        project=qs.get("project", [None])[0] or None,
-                        task_category=qs.get("task_category", [None])[0] or None,
-                        source_agent=qs.get("source_agent", [None])[0] or None,
-                        tag=qs.get("tag", [None])[0] or None,
-                        search=qs.get("search", [None])[0] or qs.get("q", [None])[0] or None,
+                        status=_get_qs_param(qs, "status"),
+                        category=_get_qs_param(qs, "category"),
+                        urgency=_get_qs_param(qs, "urgency"),
+                        project=_get_qs_param(qs, "project"),
+                        task_category=_get_qs_param(qs, "task_category"),
+                        source_agent=_get_qs_param(qs, "source_agent"),
+                        tag=_get_qs_param(qs, "tag"),
+                        search=_get_qs_param(qs, "search") or _get_qs_param(qs, "q"),
                         limit=limit,
                         offset=0 if offset is None else offset,
                     )
