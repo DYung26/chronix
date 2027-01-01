@@ -13,6 +13,7 @@ A task management CLI tool that syncs tasks from Google Docs and schedules them 
 - **Smart Scheduling**: Time-aware task placement considering deadlines, duration, and blocked periods
 - **Complete Timeline View**: See your full day including tasks, breaks, sleep, and empty time slots
 - **Task Management**: Track incomplete and completed tasks with detailed metadata
+- **Issue Ledger**: SQLite-backed durable issue intelligence ledger with deduplication, append-only revision history, council triage, and task promotion across CLI, MCP, and HTTP API
 
 ## Provider conversation identity
 
@@ -257,6 +258,81 @@ Schedule for Today
 
 3. 14:00 – 14:15  ☕ Break
 ```
+
+## Issue Ledger
+
+Chronix includes a SQLite-backed **Issue Ledger** (`chronix/core/issues.py`) for capturing agent-reported friction, errors, stale instructions, and UX issues with automatic deduplication, append-only revision history, council triage, and promotion into Chronix tasks.
+
+### Storage & Schema
+
+- **Default database path:** `~/.local/share/chronix/issue_ledger.db` (override with the `CHRONIX_ISSUE_DB` environment variable, or `:memory:` for tests).
+- **Tables:**
+  - `issues`: Primary ledger records (`id`, `title`, `summary`, `details`, `proposed_fix`, `why_it_matters`, `category`, `urgency`, `status`, `project`, `task_category`, `source_agent`, `source_session_id`, `evidence_refs`, `tags`, `occurrence_count`, `council_verdict`, `triage_notes`, `promoted_task_id`, `dedup_key`, `version`, `created_at`, `updated_at`).
+  - `issue_revisions`: Append-only audit log (`issue_id`, `version`, `changed_at`, `actor`, `reason`, `changes_json`, `snapshot_json`) enforced by SQLite `BEFORE UPDATE` / `BEFORE DELETE` triggers.
+  - `issue_promotion_reservations`: Short-lived TTL reservation locks preventing duplicate task creation during concurrent MCP `issue_promote` calls.
+- **Controlled values:**
+  - **Categories:** `error`, `slowness`, `wrong_behavior`, `stale_skill`, `stale_agents_md`, `transient`, `ux_friction`, `other`
+  - **Urgencies:** `petty`, `low`, `medium`, `high`, `critical`
+  - **Statuses:** `open`, `triaged`, `promoted`, `resolved`, `wont_fix`, `duplicate`
+  - **Task categories:** Resolved via Chronix taxonomy (`directory`, `non_directory`, `no_project`).
+- **Deduplication:** Active issues (`open`, `triaged`, `promoted`) deduplicate by explicit `dedup_key` (`key:...`) or a derived normalized fingerprint (`fp:...`) over title, category, and canonicalized project. Matching logs bump `occurrence_count`, merge `evidence_refs`/`tags`, and append a revision.
+
+### CLI (`chronix issue`)
+
+```bash
+# Log a new issue (or deduplicate into an active match)
+chronix issue log "MCP timeout on cold sync" \
+  --category slowness --urgency low --project chronix \
+  --summary "First MCP call exceeds 5s" --proposed-fix "Warm cache on start" \
+  --tag mcp --evidence-ref "log:2027-01-01" --json
+
+# List and filter issues
+chronix issue list --status open --project chronix --urgency low --json
+
+# Show an issue with append-only revision history
+chronix issue show i_abcd1234 --history --json
+
+# Update mutable fields
+chronix issue update i_abcd1234 --urgency medium --triage-notes "Reproduced twice" --json
+
+# Record a council triage verdict
+chronix issue triage i_abcd1234 --council-verdict "accept" \
+  --triage-notes "Valid friction item" --urgency medium --json
+
+# Promote an issue by linking an existing Chronix task ID
+chronix issue promote i_abcd1234 <task_id> --triage-notes "Tracked for next sprint" --json
+
+# Aggregate counts by status, category, urgency, task_category, and project
+chronix issue stats --project chronix --json
+```
+
+### MCP Tools (`chronix-mcp`)
+
+The MCP server exposes seven Issue Ledger tools (prefixed `chronix__` when routed through MetaMCP/VPS):
+
+- `issue_log`: Log an issue or deduplicate against an active match (returns `deduplicated: true` when an existing issue is bumped).
+- `issue_list`: Filter issues by `status`, `category`, `urgency`, `project`, `task_category`, `source_agent`, `tag`, `search`, `limit`, `offset`.
+- `issue_get`: Fetch an issue by `issue_id` with optional append-only `revisions` (`include_history=True`).
+- `issue_update`: Update mutable fields and append a revision (guarded against conflicting edits while a promotion reservation is active).
+- `issue_triage`: Record a council triage verdict, notes, and optional reclassification (default `status="triaged"`, `actor="council"`).
+- `issue_promote`: Link an existing `task_id`, or omit `task_id` to atomically reserve the issue, create a Chronix task via `add_task`, and link it (rolling back orphaned tasks on failure).
+- `issue_stats`: Return aggregate counts across status, category, urgency, task category, and project.
+
+### HTTP API (`chronix-api`)
+
+- `GET /api/issues` — List/filter issues (query params: `status`, `category`, `urgency`, `project`, `task_category`, `source_agent`, `tag`, `search`, `limit`, `offset`).
+- `GET /api/issues/stats` — Aggregate issue counts.
+- `GET /api/issues/{id}` — Fetch a single issue.
+- `POST /api/issues` — Log/deduplicate an issue (`201 Created`).
+- `PATCH /api/issues/{id}` — Update mutable fields.
+- `POST /api/issues/{id}/triage` — Record council triage verdict and notes.
+- `POST /api/issues/{id}/promote` — Link an issue to an existing `task_id` (`task_id` required).
+
+### Council-Triage Workflow
+
+1. **Capture:** Agents log friction immediately via `chronix__issue_log` (or `chronix issue log`) with `category`, `urgency`, `project`, `evidence_refs`, and optional `proposed_fix` / `why_it_matters`. Repeated occurrences automatically deduplicate and bump `occurrence_count`.
+2. **Review & Triage:** Periodically list open items (`issue_list(status="open")`), inspect history (`issue_get`), and record a verdict via `issue_triage` (`status="triaged"`, `council_verdict`, `triage_notes`, adjusted `urgency`/`category`).
+3. **Promote or Close:** Actionable issues are promoted to Chronix tasks via `issue_promote` (creating a task or linking an existing `task_id`). Non-actionable or resolved items transition to `wont_fix`, `duplicate`, or `resolved` with an explicit `reason` and `actor` recorded in `issue_revisions`.
 
 ## Desktop widget API
 
