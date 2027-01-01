@@ -468,10 +468,20 @@ def test_issue_promote_concurrent_callers_only_create_one_task(
                     break
             time.sleep(0.01)
 
-        # Explicit relink while promotion is in progress is also blocked.
+        # Explicit relink and direct issue_update promotion edits are blocked mid-flight.
         midflight_link = tools_issues.issue_promote(issue_id, task_id="task-manual-conflict")
         assert midflight_link["ok"] is False
         assert midflight_link["error"] == "validation_error"
+        assert midflight_link["field"] == "issue_id"
+
+        midflight_update = tools_issues.issue_update(
+            issue_id,
+            status="promoted",
+            promoted_task_id="task-bypass-conflict",
+        )
+        assert midflight_update["ok"] is False
+        assert midflight_update["error"] == "validation_error"
+        assert midflight_update["field"] == "issue_id"
 
         release_add_task.set()
         t1.join(timeout=5.0)
@@ -512,13 +522,19 @@ def test_issue_promote_releases_reservation_on_exception_and_reclaims_expired(
     assert crashed["error"] == "command_failed"
     assert "boom" in crashed["message"]
 
-    # Reservation was released even when add_task raised, so a link failure also recovers.
+    # Reservation was released even when add_task raised; if promote_issue fails
+    # after add_task succeeds, the orphaned task is rolled back via delete_task.
     with (
         patch.object(
             tools_write,
             "add_task",
             return_value={"ok": True, "task_id": "task-orphan-1", "project_name": "chronix"},
         ),
+        patch.object(
+            tools_write,
+            "delete_task",
+            return_value={"ok": True, "task_id": "task-orphan-1"},
+        ) as delete_spy,
         patch.object(
             IssueLedgerStore,
             "promote_issue",
@@ -529,9 +545,16 @@ def test_issue_promote_releases_reservation_on_exception_and_reclaims_expired(
     assert link_failed["ok"] is False
     assert link_failed["error"] == "command_failed"
     assert "task-orphan-1" in link_failed["message"]
+    assert "Rolled back orphaned task" in link_failed["message"]
+    delete_spy.assert_called_once_with("task-orphan-1", source_token="chronix")
+
+    # Non-finite TTL values are rejected.
+    store = IssueLedgerStore()
+    for bad_ttl in (float("nan"), float("inf"), float("-inf")):
+        with pytest.raises(ValueError):
+            store.reserve_promotion(issue_id, ttl_seconds=bad_ttl)
 
     # Simulate a crashed process leaving behind an expired reservation.
-    store = IssueLedgerStore()
     _, stale_token = store.reserve_promotion(issue_id, actor="dead-agent", ttl_seconds=0.01)
     assert stale_token
     with sqlite3.connect(str(isolated_env["db_path"])) as conn:

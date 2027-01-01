@@ -246,6 +246,8 @@ def issue_update(
         return {"ok": True, "issue": issue}
     except IssueNotFoundError:
         return not_found_error("issue", clean_id)
+    except IssuePromotionInProgressError as exc:
+        return validation_error(str(exc), field="issue_id")
     except InvalidIssueValueError as exc:
         return validation_error(str(exc))
     except (IssueError, sqlite3.Error, OSError) as exc:
@@ -400,7 +402,7 @@ def issue_promote(
         if not effective_title:
             return validation_error("Task title must not be empty.", field="title")
 
-        from chronix.mcp.tools_write import add_task
+        from chronix.mcp.tools_write import add_task, delete_task
 
         effective_duration = DEFAULT_PROMOTED_TASK_DURATION if duration is None else duration
         effective_source_token = (
@@ -447,8 +449,26 @@ def issue_promote(
             )
             promoted_ok = True
         except (IssueError, sqlite3.Error, OSError) as exc:
+            rollback_note = ""
+            try:
+                rollback_source = (
+                    task_result.get("project_name") or effective_source_token
+                )
+                rollback = delete_task(created_task_id, source_token=rollback_source)
+                if rollback.get("ok"):
+                    rollback_note = f" Rolled back orphaned task '{created_task_id}'."
+                else:
+                    rollback_note = (
+                        f" Orphaned task '{created_task_id}' could not be deleted "
+                        f"({rollback.get('message') or rollback.get('error', 'unknown error')})."
+                    )
+            except Exception as rollback_exc:
+                rollback_note = (
+                    f" Orphaned task '{created_task_id}' could not be deleted "
+                    f"({rollback_exc})."
+                )
             return command_error(
-                f"Created task '{created_task_id}' but failed to update issue '{clean_id}': {exc}"
+                f"Created task '{created_task_id}' but failed to update issue '{clean_id}': {exc}.{rollback_note}"
             )
 
         return {

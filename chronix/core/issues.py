@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -930,8 +931,27 @@ class IssueLedgerStore:
     ) -> dict[str, Any]:
         """Update mutable issue fields and append a revision when values change."""
         now = _utc_now_iso()
+        now_epoch = time.time()
+        touches_promotion = (
+            not isinstance(status, _UnsetType)
+            or not isinstance(promoted_task_id, _UnsetType)
+        )
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
+            if touches_promotion:
+                conn.execute(
+                    "DELETE FROM issue_promotion_reservations WHERE expires_at <= ?",
+                    (now_epoch,),
+                )
+                res_row = conn.execute(
+                    "SELECT token, actor FROM issue_promotion_reservations WHERE issue_id = ?",
+                    (issue_id,),
+                ).fetchone()
+                if res_row is not None:
+                    raise IssuePromotionInProgressError(
+                        f"Issue '{issue_id}' already has a promotion in progress "
+                        f"(actor='{res_row['actor']}')."
+                    )
             return self._update_issue_in_txn(
                 conn,
                 issue_id,
@@ -999,9 +1019,10 @@ class IssueLedgerStore:
         if (
             isinstance(ttl_seconds, bool)
             or not isinstance(ttl_seconds, (int, float))
+            or not math.isfinite(ttl_seconds)
             or ttl_seconds <= 0
         ):
-            raise InvalidIssueValueError("ttl_seconds must be a positive number.")
+            raise InvalidIssueValueError("ttl_seconds must be a finite positive number.")
 
         now_iso = _utc_now_iso()
         now_epoch = time.time()
@@ -1019,8 +1040,8 @@ class IssueLedgerStore:
                 )
 
             conn.execute(
-                "DELETE FROM issue_promotion_reservations WHERE issue_id = ? AND expires_at <= ?",
-                (issue_id, now_epoch),
+                "DELETE FROM issue_promotion_reservations WHERE expires_at <= ?",
+                (now_epoch,),
             )
             existing = conn.execute(
                 "SELECT token, actor FROM issue_promotion_reservations WHERE issue_id = ?",
@@ -1032,14 +1053,19 @@ class IssueLedgerStore:
                     f"(actor='{existing['actor']}')."
                 )
 
-            conn.execute(
-                """
-                INSERT INTO issue_promotion_reservations (
-                    issue_id, token, actor, reserved_at, expires_at
-                ) VALUES (?, ?, ?, ?, ?)
-                """,
-                (issue_id, token, clean_actor, now_iso, expires_epoch),
-            )
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO issue_promotion_reservations (
+                        issue_id, token, actor, reserved_at, expires_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    (issue_id, token, clean_actor, now_iso, expires_epoch),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise IssuePromotionInProgressError(
+                    f"Issue '{issue_id}' already has a promotion in progress."
+                ) from exc
             return issue, token
 
     def release_promotion(self, issue_id: str, reservation_token: str) -> bool:
@@ -1082,8 +1108,8 @@ class IssueLedgerStore:
             conn.execute("BEGIN IMMEDIATE")
             current = self._fetch_issue_or_raise(conn, issue_id)
             conn.execute(
-                "DELETE FROM issue_promotion_reservations WHERE issue_id = ? AND expires_at <= ?",
-                (issue_id, now_epoch),
+                "DELETE FROM issue_promotion_reservations WHERE expires_at <= ?",
+                (now_epoch,),
             )
             res_row = conn.execute(
                 "SELECT token, actor FROM issue_promotion_reservations WHERE issue_id = ?",
