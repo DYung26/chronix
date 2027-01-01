@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import logging
 import mimetypes
 import os
+import shutil
+import tempfile
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,6 +27,13 @@ from chronix.core.graph import (
     InvalidValueError,
     NodeNotFoundError,
     TaskGraphStore,
+)
+from chronix.core.issues import (
+    _UNSET as _ISSUE_UNSET,
+    InvalidIssueValueError,
+    IssueError,
+    IssueLedgerStore,
+    IssueNotFoundError,
 )
 
 logger = logging.getLogger("chronix.api")
@@ -64,15 +74,73 @@ def _parse_int(value: Optional[str], default: Optional[int] = None) -> Optional[
         return default
 
 
+_ISSUE_METHODS = "GET, POST, PATCH, OPTIONS"
+_RESERVED_ISSUE_IDS = frozenset({"stats"})
+
+
+def _validate_explicit_issue_id(raw_id: Any) -> str:
+    if not isinstance(raw_id, str):
+        raise InvalidIssueValueError("issue_id must be a string.")
+    clean = raw_id.strip()
+    if not clean:
+        raise InvalidIssueValueError("issue_id must be a non-empty string.")
+    if clean.lower() in _RESERVED_ISSUE_IDS:
+        raise InvalidIssueValueError(
+            f"issue_id '{clean}' is reserved and cannot be used."
+        )
+    if "/" in clean:
+        raise InvalidIssueValueError("issue_id must not contain '/'.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in clean):
+        raise InvalidIssueValueError(
+            "issue_id must not contain control characters."
+        )
+    return clean
+
+
+def _issue_error_result(exc: Exception) -> dict[str, Any]:
+    if isinstance(exc, IssueNotFoundError):
+        return {"ok": False, "error": "not_found", "message": str(exc)}
+    if isinstance(exc, InvalidIssueValueError):
+        msg = str(exc)
+        err = "already_exists" if "already exists" in msg else "validation_error"
+        return {"ok": False, "error": err, "message": msg}
+    if isinstance(exc, IssueError):
+        return {"ok": False, "error": "validation_error", "message": str(exc)}
+    return {"ok": False, "error": "internal_error", "message": str(exc)}
+
+
+def _parse_strict_int(value: Optional[str], field_name: str) -> Optional[int]:
+    if value is None or value == "":
+        return None
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise InvalidIssueValueError(f"{field_name} must be an integer >= 0.") from exc
+    if parsed < 0:
+        raise InvalidIssueValueError(f"{field_name} must be an integer >= 0.")
+    return parsed
+
+
+def _get_qs_param(qs: dict[str, list[str]], key: str) -> Optional[str]:
+    vals = qs.get(key)
+    if not vals:
+        return None
+    val = vals[0]
+    return val if val else None
+
+
 def make_handler(
     provider: ActiveTaskProvider,
     web_service: Optional[WebAppService] = None,
     static_dir: Optional[Path] = None,
     graph_store: Optional[TaskGraphStore] = None,
+    issue_store: Optional[IssueLedgerStore] = None,
 ):
     service = web_service if web_service is not None else WebAppService()
     ui_dir = (static_dir if static_dir is not None else DEFAULT_STATIC_DIR).resolve()
     store_holder: dict[str, Optional[TaskGraphStore]] = {"store": graph_store}
+    issue_store_holder: dict[str, Optional[IssueLedgerStore]] = {"store": issue_store}
+    issue_store_lock = threading.Lock()
 
     def _get_graph_providers():
         try:
@@ -88,6 +156,31 @@ def make_handler(
                 registry_path = None
             store_holder["store"] = TaskGraphStore(registry_path=registry_path)
         return store_holder["store"]
+
+    def _get_issue_store() -> IssueLedgerStore:
+        with issue_store_lock:
+            if issue_store_holder["store"] is not None:
+                return issue_store_holder["store"]
+            try:
+                registry_path = service._config().taxonomy.registry_path
+            except Exception:
+                registry_path = None
+            if getattr(service, "demo_mode", False):
+                demo_issue_dir = Path(
+                    tempfile.mkdtemp(prefix="chronix-demo-issues-")
+                )
+                atexit.register(
+                    lambda d=demo_issue_dir: shutil.rmtree(d, ignore_errors=True)
+                )
+                issue_store_holder["store"] = IssueLedgerStore(
+                    db_path=demo_issue_dir / "issues.db",
+                    registry_path=registry_path,
+                )
+            else:
+                issue_store_holder["store"] = IssueLedgerStore(
+                    registry_path=registry_path
+                )
+            return issue_store_holder["store"]
 
     class ChronixAPIHandler(BaseHTTPRequestHandler):
         def _send_cors_headers(self, *, methods: str = "GET, OPTIONS") -> bool:
@@ -261,7 +354,12 @@ def make_handler(
                 return
 
             path = urlsplit(self.path).path
-            methods = "GET, OPTIONS" if path == "/api/v1/active-tasks" else "GET, POST, PATCH, DELETE, OPTIONS"
+            if path == "/api/v1/active-tasks":
+                methods = "GET, OPTIONS"
+            elif path == "/api/issues" or path.startswith("/api/issues/"):
+                methods = _ISSUE_METHODS
+            else:
+                methods = "GET, POST, PATCH, DELETE, OPTIONS"
             self.send_response(204)
             self._send_cors_headers(methods=methods)
             self.send_header("Content-Length", "0")
@@ -366,6 +464,62 @@ def make_handler(
                         {"ok": False, "error": str(exc)},
                         methods="GET, POST, PATCH, OPTIONS",
                     )
+                return
+
+            if path == "/api/issues/stats":
+                try:
+                    stats = _get_issue_store().get_stats()
+                    res = {"ok": True, **stats}
+                except IssueError as exc:
+                    res = _issue_error_result(exc)
+                except Exception as exc:
+                    logger.exception("GET %s failed", path)
+                    res = _issue_error_result(exc)
+                self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
+                return
+
+            if path == "/api/issues":
+                try:
+                    limit = _parse_strict_int(_get_qs_param(qs, "limit"), "limit")
+                    offset = _parse_strict_int(_get_qs_param(qs, "offset"), "offset")
+                    issues = _get_issue_store().list_issues(
+                        status=_get_qs_param(qs, "status"),
+                        category=_get_qs_param(qs, "category"),
+                        urgency=_get_qs_param(qs, "urgency"),
+                        project=_get_qs_param(qs, "project"),
+                        task_category=_get_qs_param(qs, "task_category"),
+                        source_agent=_get_qs_param(qs, "source_agent"),
+                        tag=_get_qs_param(qs, "tag"),
+                        search=_get_qs_param(qs, "search") or _get_qs_param(qs, "q"),
+                        limit=limit,
+                        offset=0 if offset is None else offset,
+                    )
+                    res = {"ok": True, "count": len(issues), "issues": issues}
+                except IssueError as exc:
+                    res = _issue_error_result(exc)
+                except Exception as exc:
+                    logger.exception("GET %s failed", path)
+                    res = _issue_error_result(exc)
+                self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
+                return
+
+            if path.startswith("/api/issues/"):
+                parts = [unquote(p) for p in path[len("/api/issues/") :].split("/") if p]
+                if len(parts) != 1:
+                    res = {"ok": False, "error": "not_found", "message": "not found"}
+                    self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
+                    return
+                try:
+                    issue = _get_issue_store().get_issue(parts[0])
+                    if issue is None:
+                        raise IssueNotFoundError(f"Issue '{parts[0]}' not found.")
+                    res = {"ok": True, "issue": issue}
+                except IssueError as exc:
+                    res = _issue_error_result(exc)
+                except Exception as exc:
+                    logger.exception("GET %s failed", path)
+                    res = _issue_error_result(exc)
+                self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
                 return
 
             if not path.startswith("/api/"):
@@ -548,6 +702,106 @@ def make_handler(
                         self._send_json(409, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
                     except (InvalidValueError, GraphError) as exc:
                         self._send_json(400, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
+                    return
+
+                if path == "/api/issues":
+                    try:
+                        deduplicate = body.get("deduplicate", True)
+                        if not isinstance(deduplicate, bool):
+                            raise InvalidIssueValueError("deduplicate must be a boolean.")
+                        kwargs: dict[str, Any] = {"deduplicate": deduplicate}
+                        for key in (
+                            "summary",
+                            "details",
+                            "proposed_fix",
+                            "why_it_matters",
+                            "category",
+                            "urgency",
+                            "status",
+                            "project",
+                            "source_agent",
+                            "source_session_id",
+                            "evidence_refs",
+                            "tags",
+                            "dedup_key",
+                            "council_verdict",
+                            "triage_notes",
+                            "promoted_task_id",
+                            "issue_id",
+                            "actor",
+                            "reason",
+                        ):
+                            if key in body and body[key] is not None:
+                                kwargs[key] = body[key]
+                        if "issue_id" in kwargs:
+                            kwargs["issue_id"] = _validate_explicit_issue_id(
+                                kwargs["issue_id"]
+                            )
+                        issue = _get_issue_store().log_issue(body.get("title", ""), **kwargs)
+                        res = {"ok": True, "issue": issue}
+                    except IssueError as exc:
+                        res = _issue_error_result(exc)
+                    except Exception as exc:
+                        logger.exception("POST %s failed", path)
+                        res = _issue_error_result(exc)
+                    self._send_json(_status_for_result(res, default_ok=201), res, methods=_ISSUE_METHODS)
+                    return
+
+                if path.startswith("/api/issues/"):
+                    parts = [unquote(p) for p in path[len("/api/issues/") :].split("/") if p]
+                    if len(parts) == 2 and parts[1] == "triage":
+                        try:
+                            kwargs = {
+                                "council_verdict": body["council_verdict"] if "council_verdict" in body else _ISSUE_UNSET,
+                                "triage_notes": body["triage_notes"] if "triage_notes" in body else _ISSUE_UNSET,
+                                "urgency": body["urgency"] if "urgency" in body else _ISSUE_UNSET,
+                                "category": body["category"] if "category" in body else _ISSUE_UNSET,
+                                "proposed_fix": body["proposed_fix"] if "proposed_fix" in body else _ISSUE_UNSET,
+                                "status": body["status"] if "status" in body else "triaged",
+                                "actor": body.get("actor") or "council",
+                                "reason": body.get("reason") or "triaged",
+                            }
+                            issue = _get_issue_store().triage_issue(parts[0], **kwargs)
+                            res = {"ok": True, "issue": issue}
+                        except IssueError as exc:
+                            res = _issue_error_result(exc)
+                        except Exception as exc:
+                            logger.exception("POST %s failed", path)
+                            res = _issue_error_result(exc)
+                        self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
+                        return
+
+                    if len(parts) == 2 and parts[1] == "promote":
+                        try:
+                            if "task_id" not in body or body["task_id"] is None:
+                                res = {
+                                    "ok": False,
+                                    "error": "missing_fields",
+                                    "message": "task_id is required.",
+                                }
+                            else:
+                                kwargs = {
+                                    "triage_notes": body["triage_notes"] if "triage_notes" in body else _ISSUE_UNSET,
+                                    "council_verdict": body["council_verdict"] if "council_verdict" in body else _ISSUE_UNSET,
+                                    "actor": body.get("actor") or "user",
+                                    "reason": body.get("reason") or "promoted to task",
+                                }
+                                issue = _get_issue_store().promote_issue(
+                                    parts[0],
+                                    body["task_id"],
+                                    **kwargs,
+                                )
+                                res = {"ok": True, "issue": issue}
+                        except IssueError as exc:
+                            res = _issue_error_result(exc)
+                        except Exception as exc:
+                            logger.exception("POST %s failed", path)
+                            res = _issue_error_result(exc)
+                        self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
+                        return
+
+                    res = {"ok": False, "error": "not_found", "message": "not found"}
+                    self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
                     return
 
                 if path == "/api/v1/sync":
@@ -815,6 +1069,44 @@ def make_handler(
                         self._send_json(400, {"ok": False, "error": str(exc)}, methods="GET, POST, PATCH, OPTIONS")
                     return
 
+                if path.startswith("/api/issues/"):
+                    parts = [unquote(p) for p in path[len("/api/issues/") :].split("/") if p]
+                    if len(parts) != 1:
+                        res = {"ok": False, "error": "not_found", "message": "not found"}
+                        self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
+                        return
+                    try:
+                        kwargs = {
+                            "title": body["title"] if "title" in body else _ISSUE_UNSET,
+                            "summary": body["summary"] if "summary" in body else _ISSUE_UNSET,
+                            "details": body["details"] if "details" in body else _ISSUE_UNSET,
+                            "proposed_fix": body["proposed_fix"] if "proposed_fix" in body else _ISSUE_UNSET,
+                            "why_it_matters": body["why_it_matters"] if "why_it_matters" in body else _ISSUE_UNSET,
+                            "category": body["category"] if "category" in body else _ISSUE_UNSET,
+                            "urgency": body["urgency"] if "urgency" in body else _ISSUE_UNSET,
+                            "status": body["status"] if "status" in body else _ISSUE_UNSET,
+                            "project": body["project"] if "project" in body else _ISSUE_UNSET,
+                            "source_agent": body["source_agent"] if "source_agent" in body else _ISSUE_UNSET,
+                            "source_session_id": body["source_session_id"] if "source_session_id" in body else _ISSUE_UNSET,
+                            "evidence_refs": body["evidence_refs"] if "evidence_refs" in body else _ISSUE_UNSET,
+                            "tags": body["tags"] if "tags" in body else _ISSUE_UNSET,
+                            "occurrence_count": body["occurrence_count"] if "occurrence_count" in body else _ISSUE_UNSET,
+                            "council_verdict": body["council_verdict"] if "council_verdict" in body else _ISSUE_UNSET,
+                            "triage_notes": body["triage_notes"] if "triage_notes" in body else _ISSUE_UNSET,
+                            "promoted_task_id": body["promoted_task_id"] if "promoted_task_id" in body else _ISSUE_UNSET,
+                            "actor": body.get("actor") or "user",
+                            "reason": body.get("reason") or "",
+                        }
+                        issue = _get_issue_store().update_issue(parts[0], **kwargs)
+                        res = {"ok": True, "issue": issue}
+                    except IssueError as exc:
+                        res = _issue_error_result(exc)
+                    except Exception as exc:
+                        logger.exception("PATCH %s failed", path)
+                        res = _issue_error_result(exc)
+                    self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
+                    return
+
                 if path.startswith("/api/v1/tasks/"):
                     parts = [unquote(p) for p in path[len("/api/v1/tasks/") :].split("/") if p]
                     if len(parts) == 1:
@@ -860,17 +1152,27 @@ def run_server(
     static_dir: Optional[Path] = None,
 ) -> None:
     """Start the Chronix Web UI & API server."""
+    demo_issue_store: Optional[IssueLedgerStore] = None
     if demo:
         from chronix.api.demo import setup_demo_workspace
 
-        setup_demo_workspace()
+        demo_config, demo_config_path = setup_demo_workspace()
+        demo_issue_store = IssueLedgerStore(
+            db_path=demo_config_path.parent / "issues.db",
+            registry_path=demo_config.taxonomy.registry_path,
+        )
         logger.info("Loaded isolated Chronix demo workspace")
 
     provider = ActiveTaskProvider()
     web_service = WebAppService(demo_mode=demo)
     server = ThreadingHTTPServer(
         (host, port),
-        make_handler(provider, web_service=web_service, static_dir=static_dir),
+        make_handler(
+            provider,
+            web_service=web_service,
+            static_dir=static_dir,
+            issue_store=demo_issue_store,
+        ),
     )
     server.daemon_threads = True
     url = f"http://{host}:{port}"
