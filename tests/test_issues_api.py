@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import contextmanager
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -15,7 +16,8 @@ from urllib.request import Request, urlopen
 import pytest
 
 from chronix.api.server import make_handler
-from chronix.core.issues import IssueLedgerStore
+from chronix.api.web_service import WebAppService
+from chronix.core.issues import ISSUE_DB_ENV_VAR, IssueLedgerStore
 
 
 @contextmanager
@@ -455,3 +457,110 @@ def test_issue_api_error_status_mapping_and_guards(tmp_path: Path):
         )
         assert status == 415
         assert body["error"] == "unsupported_media_type"
+
+
+def test_reject_reserved_and_invalid_explicit_issue_ids(tmp_path: Path):
+    with _issue_api_server(tmp_path) as (base_url, _store):
+        for bad_id in ("stats", "STATS", "  stats  ", "a/b", 123):
+            status, body, _ = _request_json(
+                "POST",
+                f"{base_url}/api/issues",
+                {"title": "Colliding ID", "issue_id": bad_id},
+            )
+            assert status == 400
+            assert body["ok"] is False
+            assert body["error"] == "validation_error"
+
+        # Aggregate stats route remains intact and empty
+        status, stats, _ = _request_json("GET", f"{base_url}/api/issues/stats")
+        assert status == 200
+        assert stats["ok"] is True
+        assert stats["total"] == 0
+
+
+def test_issue_get_routes_return_json_500_on_storage_failure(tmp_path: Path):
+    class _BrokenIssueStore:
+        def get_stats(self):
+            raise sqlite3.OperationalError("database is locked")
+
+        def list_issues(self, **_kwargs):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        def get_issue(self, _issue_id: str):
+            raise sqlite3.OperationalError("disk I/O error")
+
+    provider = SimpleNamespace(get_active_tasks=lambda now: [])
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        make_handler(provider, issue_store=_BrokenIssueStore()),  # type: ignore[arg-type]
+    )
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        for path in ("/api/issues/stats", "/api/issues", "/api/issues/i_12345678"):
+            status, body, headers = _request_json(
+                "GET",
+                f"{base_url}{path}",
+                headers={"Origin": "http://localhost:1420"},
+            )
+            assert status == 500
+            assert body["ok"] is False
+            assert body["error"] == "internal_error"
+            assert headers["Access-Control-Allow-Methods"] == "GET, POST, PATCH, OPTIONS"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_demo_mode_isolates_issue_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    real_db = tmp_path / "real_issues.db"
+    real_store = IssueLedgerStore(db_path=real_db)
+    real_issue = real_store.log_issue("Real user issue", project="chronix")
+    monkeypatch.setenv(ISSUE_DB_ENV_VAR, str(real_db))
+
+    provider = SimpleNamespace(get_active_tasks=lambda now: [])
+    demo_service = WebAppService(demo_mode=True)
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        make_handler(provider, web_service=demo_service),
+    )
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base_url = f"http://127.0.0.1:{server.server_port}"
+        # Demo server must not expose real issues
+        status, listed, _ = _request_json("GET", f"{base_url}/api/issues")
+        assert status == 200
+        assert listed["count"] == 0
+
+        status, missing, _ = _request_json(
+            "GET", f"{base_url}/api/issues/{real_issue['id']}"
+        )
+        assert status == 404
+        assert missing["error"] == "not_found"
+
+        # Writes in demo mode stay isolated from the real DB
+        status, created, _ = _request_json(
+            "POST",
+            f"{base_url}/api/issues",
+            {"title": "Demo-only issue", "project": "chronix"},
+        )
+        assert status == 201
+        assert created["ok"] is True
+
+        status, listed_after, _ = _request_json("GET", f"{base_url}/api/issues")
+        assert status == 200
+        assert listed_after["count"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+    # Real store remains untouched with only the original issue
+    real_issues = real_store.list_issues()
+    assert len(real_issues) == 1
+    assert real_issues[0]["id"] == real_issue["id"]

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import logging
 import mimetypes
 import os
+import shutil
+import tempfile
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,6 +75,22 @@ def _parse_int(value: Optional[str], default: Optional[int] = None) -> Optional[
 
 
 _ISSUE_METHODS = "GET, POST, PATCH, OPTIONS"
+_RESERVED_ISSUE_IDS = frozenset({"stats"})
+
+
+def _validate_explicit_issue_id(raw_id: Any) -> str:
+    if not isinstance(raw_id, str):
+        raise InvalidIssueValueError("issue_id must be a string.")
+    clean = raw_id.strip()
+    if not clean:
+        raise InvalidIssueValueError("issue_id must be a non-empty string.")
+    if clean.lower() in _RESERVED_ISSUE_IDS:
+        raise InvalidIssueValueError(
+            f"issue_id '{clean}' is reserved and cannot be used."
+        )
+    if "/" in clean:
+        raise InvalidIssueValueError("issue_id must not contain '/'.")
+    return clean
 
 
 def _issue_error_result(exc: Exception) -> dict[str, Any]:
@@ -106,6 +125,7 @@ def make_handler(
     ui_dir = (static_dir if static_dir is not None else DEFAULT_STATIC_DIR).resolve()
     store_holder: dict[str, Optional[TaskGraphStore]] = {"store": graph_store}
     issue_store_holder: dict[str, Optional[IssueLedgerStore]] = {"store": issue_store}
+    issue_store_lock = threading.Lock()
 
     def _get_graph_providers():
         try:
@@ -123,13 +143,31 @@ def make_handler(
         return store_holder["store"]
 
     def _get_issue_store() -> IssueLedgerStore:
-        if issue_store_holder["store"] is None:
-            try:
-                registry_path = service._config().taxonomy.registry_path
-            except Exception:
-                registry_path = None
-            issue_store_holder["store"] = IssueLedgerStore(registry_path=registry_path)
-        return issue_store_holder["store"]
+        store = issue_store_holder["store"]
+        if store is not None:
+            return store
+        with issue_store_lock:
+            if issue_store_holder["store"] is None:
+                try:
+                    registry_path = service._config().taxonomy.registry_path
+                except Exception:
+                    registry_path = None
+                if getattr(service, "demo_mode", False):
+                    demo_issue_dir = Path(
+                        tempfile.mkdtemp(prefix="chronix-demo-issues-")
+                    )
+                    atexit.register(
+                        lambda d=demo_issue_dir: shutil.rmtree(d, ignore_errors=True)
+                    )
+                    issue_store_holder["store"] = IssueLedgerStore(
+                        db_path=demo_issue_dir / "issues.db",
+                        registry_path=registry_path,
+                    )
+                else:
+                    issue_store_holder["store"] = IssueLedgerStore(
+                        registry_path=registry_path
+                    )
+            return issue_store_holder["store"]
 
     class ChronixAPIHandler(BaseHTTPRequestHandler):
         def _send_cors_headers(self, *, methods: str = "GET, OPTIONS") -> bool:
@@ -416,6 +454,9 @@ def make_handler(
                     res = {"ok": True, **stats}
                 except IssueError as exc:
                     res = _issue_error_result(exc)
+                except Exception as exc:
+                    logger.exception("GET %s failed", path)
+                    res = _issue_error_result(exc)
                 self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
                 return
 
@@ -438,6 +479,9 @@ def make_handler(
                     res = {"ok": True, "count": len(issues), "issues": issues}
                 except IssueError as exc:
                     res = _issue_error_result(exc)
+                except Exception as exc:
+                    logger.exception("GET %s failed", path)
+                    res = _issue_error_result(exc)
                 self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
                 return
 
@@ -453,6 +497,9 @@ def make_handler(
                         raise IssueNotFoundError(f"Issue '{parts[0]}' not found.")
                     res = {"ok": True, "issue": issue}
                 except IssueError as exc:
+                    res = _issue_error_result(exc)
+                except Exception as exc:
+                    logger.exception("GET %s failed", path)
                     res = _issue_error_result(exc)
                 self._send_json(_status_for_result(res), res, methods=_ISSUE_METHODS)
                 return
@@ -668,6 +715,10 @@ def make_handler(
                         ):
                             if key in body and body[key] is not None:
                                 kwargs[key] = body[key]
+                        if "issue_id" in kwargs:
+                            kwargs["issue_id"] = _validate_explicit_issue_id(
+                                kwargs["issue_id"]
+                            )
                         issue = _get_issue_store().log_issue(body.get("title", ""), **kwargs)
                         res = {"ok": True, "issue": issue}
                     except IssueError as exc:
@@ -1071,17 +1122,27 @@ def run_server(
     static_dir: Optional[Path] = None,
 ) -> None:
     """Start the Chronix Web UI & API server."""
+    demo_issue_store: Optional[IssueLedgerStore] = None
     if demo:
         from chronix.api.demo import setup_demo_workspace
 
-        setup_demo_workspace()
+        demo_config, demo_config_path = setup_demo_workspace()
+        demo_issue_store = IssueLedgerStore(
+            db_path=demo_config_path.parent / "issues.db",
+            registry_path=demo_config.taxonomy.registry_path,
+        )
         logger.info("Loaded isolated Chronix demo workspace")
 
     provider = ActiveTaskProvider()
     web_service = WebAppService(demo_mode=demo)
     server = ThreadingHTTPServer(
         (host, port),
-        make_handler(provider, web_service=web_service, static_dir=static_dir),
+        make_handler(
+            provider,
+            web_service=web_service,
+            static_dir=static_dir,
+            issue_store=demo_issue_store,
+        ),
     )
     server.daemon_threads = True
     url = f"http://{host}:{port}"
