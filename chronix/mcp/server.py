@@ -22,7 +22,7 @@ calling model can gather it and retry.
 
 from mcp.server.mcpserver import MCPServer
 
-from chronix.mcp import tools_graph, tools_notify, tools_read, tools_write
+from chronix.mcp import tools_graph, tools_issues, tools_notify, tools_read, tools_write
 from chronix.mcp.ui_task_progress import (
     MCP_APP_MIME_TYPE,
     TASK_PROGRESS_APP_HTML,
@@ -51,6 +51,10 @@ needed -- ask the user for it and retry rather than guessing.
 Use `graph_progress_ui` right after task planning completes to render the
 inline MCP App task/subtask progress card in supported hosts; the card
 auto-refreshes live via `graph_progress_refresh`.
+
+Issue Ledger tools (`issue_log`, `issue_list`, `issue_get`, `issue_update`,
+`issue_triage`, `issue_promote`, `issue_stats`) track agent-reported friction
+and defects with deduplication, triage notes, and promotion into Chronix tasks.
 """
 
 mcp = MCPServer("chronix", instructions=_INSTRUCTIONS)
@@ -117,6 +121,14 @@ def task_progress_ui_resource() -> str:
 
 
 mcp.tool()(tools_notify.notify_send)
+
+mcp.tool()(tools_issues.issue_log)
+mcp.tool()(tools_issues.issue_list)
+mcp.tool()(tools_issues.issue_get)
+mcp.tool()(tools_issues.issue_update)
+mcp.tool()(tools_issues.issue_triage)
+mcp.tool()(tools_issues.issue_promote)
+mcp.tool()(tools_issues.issue_stats)
 
 
 def main() -> None:
