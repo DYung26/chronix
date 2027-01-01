@@ -383,7 +383,14 @@ def test_sqlite_migration_adds_delegation_columns_and_migrates_legacy_assignees(
     assert mc_history[0]["snapshot"]["version"] == 2
 
     # Migrated rows can now transition to done cleanly under strict enforcement
-    done_ms = store.update_node("n_maestro_space", status="done", reason="completed")
+    from tests.test_checklist_submission_gate import _valid_base_checklist
+
+    done_ms = store.update_node(
+        "n_maestro_space",
+        status="done",
+        checklist=_valid_base_checklist(store.get_node("n_maestro_space")),
+        reason="completed",
+    )
     assert done_ms["status"] == "done"
 
     # Re-initializing the store is idempotent (0 rows left to migrate, existing rows untouched)
@@ -476,6 +483,8 @@ def test_subtask_flexible_creation_and_strict_done_enforcement(tmp_path: Path):
         )
 
     # Marking done with complete provider_agent metadata succeeds
+    from tests.test_checklist_submission_gate import _valid_base_checklist
+
     done_sub = store.update_node(
         sub["id"],
         status="done",
@@ -483,6 +492,7 @@ def test_subtask_flexible_creation_and_strict_done_enforcement(tmp_path: Path):
         orchestration_provider="custom",
         orchestration_id="orch-555",
         assigned_agent="worker-1",
+        checklist=_valid_base_checklist(),
         reason="completed by worker-1",
     )
     assert done_sub["status"] == "done"
@@ -498,6 +508,7 @@ def test_subtask_flexible_creation_and_strict_done_enforcement(tmp_path: Path):
         status="done",
         delegation_mode="internal_subagent",
         assigned_agent="internal:research",
+        checklist=_valid_base_checklist(),
     )
     assert done_sub2["status"] == "done"
     assert done_sub2["delegation_mode"] == "internal_subagent"
@@ -542,7 +553,14 @@ def test_parallel_readiness_and_blocked_visibility_in_graph(tmp_path: Path):
     assert by_id2[c["id"]]["blocked_by"] == [b["id"]]
 
     # Completing B unblocks C
-    store.update_node(b["id"], status="done", delegation_mode="internal_subagent")
+    from tests.test_checklist_submission_gate import _valid_base_checklist
+
+    store.update_node(
+        b["id"],
+        status="done",
+        delegation_mode="internal_subagent",
+        checklist=_valid_base_checklist(),
+    )
     graph3 = store.get_graph(project="p")
     by_id3 = {n["id"]: n for n in graph3["nodes"]}
     assert by_id3[c["id"]]["is_ready"] is True
@@ -563,6 +581,8 @@ def test_cli_mcp_and_http_graph_delegation_and_done_enforcement(tmp_path: Path, 
     assert fail_done["ok"] is False
     assert fail_done["error"] == "validation_error"
 
+    from tests.test_checklist_submission_gate import _valid_base_checklist
+
     ok_done = tools_graph.graph_update_node(
         nid,
         status="done",
@@ -570,6 +590,7 @@ def test_cli_mcp_and_http_graph_delegation_and_done_enforcement(tmp_path: Path, 
         orchestration_provider="custom",
         orchestration_id="orch-mcp-1",
         assigned_agent="mcp-worker",
+        checklist=_valid_base_checklist(),
         reason="done via mcp",
     )
     assert ok_done["ok"] is True
@@ -627,6 +648,7 @@ def test_cli_mcp_and_http_graph_delegation_and_done_enforcement(tmp_path: Path, 
                 "status": "done",
                 "delegation_mode": "internal_subagent",
                 "assigned_agent": "internal:test",
+                "checklist": _valid_base_checklist(),
             },
         )
         assert status == 200
@@ -685,10 +707,12 @@ def test_http_graph_mutations_respect_configured_providers(tmp_path: Path, monke
         assert status == 201
         nid = created["node"]["id"]
 
+        from tests.test_checklist_submission_gate import _valid_base_checklist
+
         status, done_res = _http_json(
             f"{base_url}/api/graph/nodes/{nid}",
             method="PATCH",
-            body={"status": "done"},
+            body={"status": "done", "checklist": _valid_base_checklist()},
         )
         assert status == 200
         assert done_res["node"]["status"] == "done"

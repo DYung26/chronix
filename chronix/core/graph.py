@@ -259,6 +259,19 @@ class TaskGraphStore:
                     name TEXT PRIMARY KEY,
                     applied_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS checklist_submissions (
+                    id TEXT PRIMARY KEY,
+                    node_id TEXT NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+                    submitted_by TEXT NOT NULL DEFAULT 'agent',
+                    schema_version TEXT NOT NULL,
+                    submission_json TEXT NOT NULL,
+                    report_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_checklist_submissions_node
+                ON checklist_submissions(node_id, created_at DESC);
                 """
             )
             if conn.in_transaction:
@@ -1174,6 +1187,7 @@ class TaskGraphStore:
         project: str | _UnsetType = _UNSET,
         task_category: Optional[str] | _UnsetType = _UNSET,
         root_task_id: Optional[str] | _UnsetType = _UNSET,
+        checklist: Optional[dict[str, Any]] = None,
         reason: str = "",
         actor: str = "user",
         providers: Optional[Iterable[Any]] = None,
@@ -1362,6 +1376,71 @@ class TaskGraphStore:
                 proposed["orchestration_id"] = clean_orch_id
                 proposed["assigned_agent"] = clean_agent
 
+            # Checklist submission & conditional verification gate before agent done
+            checklist_to_store: tuple[dict[str, Any], dict[str, Any]] | None = None
+            if transitioning_to_done or checklist is not None:
+                from chronix.core.checklist import (
+                    ChecklistValidationError,
+                    validate_checklist_submission,
+                )
+
+                effective_node = {
+                    **current,
+                    **proposed,
+                    "delegation_mode": clean_mode,
+                    "orchestration_provider": clean_provider,
+                    "orchestration_id": clean_orch_id,
+                    "assigned_agent": clean_agent,
+                }
+                child_count = conn.execute(
+                    "SELECT COUNT(*) AS c FROM nodes WHERE parent_id = ?",
+                    (node_id,),
+                ).fetchone()["c"]
+                has_children = bool(child_count > 0)
+
+                if checklist is not None:
+                    try:
+                        report = validate_checklist_submission(
+                            checklist,
+                            node=effective_node,
+                            has_children=has_children,
+                        )
+                    except ChecklistValidationError as exc:
+                        raise InvalidValueError(str(exc)) from exc
+                    checklist_to_store = (checklist, report)
+                elif transitioning_to_done and clean_mode in (
+                    "provider_agent",
+                    "internal_subagent",
+                ):
+                    latest_row = conn.execute(
+                        """
+                        SELECT submission_json
+                        FROM checklist_submissions
+                        WHERE node_id = ?
+                        ORDER BY created_at DESC
+                        LIMIT 1
+                        """,
+                        (node_id,),
+                    ).fetchone()
+                    if latest_row is None:
+                        raise InvalidValueError(
+                            f"Cannot mark agent-completed node '{node_id}' done without a "
+                            f"validated checklist submission. Submit via `graph_submit_checklist` "
+                            f"/ `chronix graph checklist submit {node_id}` or pass `checklist` inline."
+                        )
+                    try:
+                        stored_sub = json.loads(latest_row["submission_json"])
+                        validate_checklist_submission(
+                            stored_sub,
+                            node=effective_node,
+                            has_children=has_children,
+                        )
+                    except (ValueError, ChecklistValidationError) as exc:
+                        raise InvalidValueError(
+                            f"Stored checklist for node '{node_id}' is no longer valid "
+                            f"against current node state: {exc}"
+                        ) from exc
+
             changes: dict[str, dict[str, Any]] = {}
             for field, new_val in proposed.items():
                 old_val = current[field]
@@ -1377,6 +1456,26 @@ class TaskGraphStore:
                 return current
 
             now = _utc_now_iso()
+            if checklist_to_store is not None:
+                sub_payload, rep_payload = checklist_to_store
+                sub_id = f"chk_{uuid.uuid4().hex[:8]}"
+                conn.execute(
+                    """
+                    INSERT INTO checklist_submissions (
+                        id, node_id, submitted_by, schema_version,
+                        submission_json, report_json, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        sub_id,
+                        node_id,
+                        actor or "agent",
+                        rep_payload.get("schema_version", "1.0"),
+                        json.dumps(sub_payload, sort_keys=True),
+                        json.dumps(rep_payload, sort_keys=True),
+                        now,
+                    ),
+                )
             next_version = current["version"] + 1
             updated_values = {**current, **proposed, "version": next_version, "updated_at": now}
 
@@ -1936,3 +2035,103 @@ class TaskGraphStore:
             lines.append(f"    class {n['id']} {n['status']}")
 
         return "\n".join(lines)
+
+    # ------------------------------------------------------------------
+    # Checklist submission & conditional verification
+    # ------------------------------------------------------------------
+
+    def get_checklist_template(self, node_id: str) -> dict[str, Any]:
+        """Return a pre-populated checklist submission template for a node."""
+        from chronix.core.checklist import build_checklist_template
+
+        with self._connect() as conn:
+            node = self._fetch_node_or_raise(conn, node_id)
+            child_count = conn.execute(
+                "SELECT COUNT(*) AS c FROM nodes WHERE parent_id = ?",
+                (node_id,),
+            ).fetchone()["c"]
+        return build_checklist_template(node, has_children=bool(child_count > 0))
+
+    def submit_checklist(
+        self,
+        node_id: str,
+        submission: dict[str, Any],
+        *,
+        actor: str = "agent",
+    ) -> dict[str, Any]:
+        """Validate and persist a checklist submission for a node."""
+        from chronix.core.checklist import (
+            ChecklistValidationError,
+            validate_checklist_submission,
+        )
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            node = self._fetch_node_or_raise(conn, node_id)
+            child_count = conn.execute(
+                "SELECT COUNT(*) AS c FROM nodes WHERE parent_id = ?",
+                (node_id,),
+            ).fetchone()["c"]
+            try:
+                report = validate_checklist_submission(
+                    submission,
+                    node=node,
+                    has_children=bool(child_count > 0),
+                )
+            except ChecklistValidationError as exc:
+                raise InvalidValueError(str(exc)) from exc
+
+            sub_id = f"chk_{uuid.uuid4().hex[:8]}"
+            now = _utc_now_iso()
+            conn.execute(
+                """
+                INSERT INTO checklist_submissions (
+                    id, node_id, submitted_by, schema_version,
+                    submission_json, report_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    sub_id,
+                    node_id,
+                    actor or "agent",
+                    report.get("schema_version", "1.0"),
+                    json.dumps(submission, sort_keys=True),
+                    json.dumps(report, sort_keys=True),
+                    now,
+                ),
+            )
+            conn.commit()
+        return {
+            "submission_id": sub_id,
+            "node_id": node_id,
+            "submitted_by": actor or "agent",
+            "created_at": now,
+            "report": report,
+        }
+
+    def get_latest_checklist(self, node_id: str) -> Optional[dict[str, Any]]:
+        """Return the most recent validated checklist submission for a node."""
+        with self._connect() as conn:
+            self._fetch_node_or_raise(conn, node_id)
+            row = conn.execute(
+                """
+                SELECT id, node_id, submitted_by, schema_version,
+                       submission_json, report_json, created_at
+                FROM checklist_submissions
+                WHERE node_id = ?
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (node_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return {
+            "submission_id": row["id"],
+            "node_id": row["node_id"],
+            "submitted_by": row["submitted_by"],
+            "schema_version": row["schema_version"],
+            "submission": json.loads(row["submission_json"]),
+            "report": json.loads(row["report_json"]),
+            "created_at": row["created_at"],
+        }

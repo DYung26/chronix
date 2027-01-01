@@ -128,6 +128,7 @@ def graph_update_node(
     project: Optional[str] = None,
     task_category: Optional[str] = None,
     root_task_id: Optional[str] = None,
+    checklist: Optional[dict[str, Any]] = None,
     reason: str = "",
     actor: str = "agent",
 ) -> dict[str, Any]:
@@ -179,6 +180,8 @@ def graph_update_node(
         kwargs["task_category"] = None if task_category == "" else task_category
     if root_task_id is not None:
         kwargs["root_task_id"] = None if root_task_id == "" else root_task_id
+    if checklist is not None:
+        kwargs["checklist"] = checklist
 
     try:
         node = store.update_node(node_id, **kwargs)
@@ -319,3 +322,57 @@ def graph_progress_refresh(
         root_task_id=root_task_id,
         project=project,
     )
+
+
+def graph_checklist_template(node_id: str) -> dict[str, Any]:
+    """Return a pre-populated checklist submission template for a graph node."""
+    store, cfg_err = _build_graph_store(include_providers=True)
+    if cfg_err is not None or store is None:
+        return cfg_err or command_error("Failed to initialize graph store")
+    try:
+        template = store.get_checklist_template(node_id)
+        return {"ok": True, "node_id": node_id, "template": template}
+    except NodeNotFoundError:
+        return not_found_error("node", node_id)
+    except GraphError as e:
+        return command_error(str(e))
+
+
+def graph_submit_checklist(
+    node_id: str,
+    checklist: dict[str, Any],
+    actor: str = "agent",
+) -> dict[str, Any]:
+    """Validate and persist an agent checklist submission for a graph node.
+
+    Evaluates all required items, context-conditioned items (explicit and
+    inferred from node state), transitive upstream-item dependencies, and
+    the Skill Selection Record. Must pass before an agent-delegated node
+    can transition to status='done'.
+    """
+    store, cfg_err = _build_graph_store(include_providers=True)
+    if cfg_err is not None or store is None:
+        return cfg_err or command_error("Failed to initialize graph store")
+    try:
+        result = store.submit_checklist(node_id, checklist, actor=actor)
+        return {"ok": True, **result}
+    except NodeNotFoundError:
+        return not_found_error("node", node_id)
+    except InvalidValueError as e:
+        return validation_error(str(e), field="checklist")
+    except GraphError as e:
+        return command_error(str(e))
+
+
+def graph_get_checklist(node_id: str) -> dict[str, Any]:
+    """Return the latest validated checklist submission for a graph node."""
+    store, cfg_err = _build_graph_store(include_providers=True)
+    if cfg_err is not None or store is None:
+        return cfg_err or command_error("Failed to initialize graph store")
+    try:
+        latest = store.get_latest_checklist(node_id)
+        return {"ok": True, "node_id": node_id, "checklist": latest}
+    except NodeNotFoundError:
+        return not_found_error("node", node_id)
+    except GraphError as e:
+        return command_error(str(e))
