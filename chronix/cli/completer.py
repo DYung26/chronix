@@ -37,6 +37,7 @@ COMMAND_META: dict[str, str] = {
     "blocks": "View or pause/resume time blocks",
     "calendar": "Sync schedule to Google Calendar",
     "graph": "Manage progressive subtask DAGs & history",
+    "issue": "Log, inspect, triage, and promote agent issues",
     "notify": "Check Notify WhatsApp gateway or send alert",
     "config": "Manage config.toml",
     "web": "Launch the Chronix Web UI",
@@ -75,6 +76,27 @@ _COMMAND_FLAGS: dict[str, list[str]] = {
     "web": ["--port", "--host", "--open", "--demo"],
     "add": ["--source", "--tab", "--desc", "--deadline", "--user-deadline", "--mode", "--track", "--ref", "--depends"],
     "update": ["--source", "--title", "--duration", "--desc", "--deadline", "--user-deadline", "--mode", "--track", "--ref", "--depends"],
+    "issue": [
+        "--project",
+        "--category",
+        "--urgency",
+        "--status",
+        "--task-category",
+        "--source-agent",
+        "--tag",
+        "--tags",
+        "--search",
+        "--limit",
+        "--offset",
+        "--summary",
+        "--details",
+        "--proposed-fix",
+        "--why-it-matters",
+        "--triage-notes",
+        "--council-verdict",
+        "--task-id",
+        "--json",
+    ],
 }
 
 
@@ -165,9 +187,30 @@ class ChronixCompleter(Completer):
                     yield Completion(val, start_position=-len(current), display_meta="project")
             return
         if prev == "--status":
+            if cmd == "issue":
+                from chronix.core.issues import VALID_STATUSES
+
+                for s in VALID_STATUSES:
+                    if s.startswith(current.lower()):
+                        yield Completion(s, start_position=-len(current))
+                return
             for s in ("incomplete", "complete", "all"):
                 if s.startswith(current.lower()):
                     yield Completion(s, start_position=-len(current))
+            return
+        if cmd == "issue" and prev == "--category":
+            from chronix.core.issues import VALID_CATEGORIES
+
+            for c in VALID_CATEGORIES:
+                if c.startswith(current.lower()):
+                    yield Completion(c, start_position=-len(current))
+            return
+        if cmd == "issue" and prev == "--urgency":
+            from chronix.core.issues import VALID_URGENCIES
+
+            for u in VALID_URGENCIES:
+                if u.startswith(current.lower()):
+                    yield Completion(u, start_position=-len(current))
             return
         if prev == "--mode":
             for m in ("atomic", "flex", "contiguous_preferred"):
@@ -188,6 +231,20 @@ class ChronixCompleter(Completer):
             return
 
         # Subcommand & positional completions
+        if cmd == "issue" and arg_pos == 0:
+            for sub, meta in (
+                ("log", "Log a new issue or bump duplicate"),
+                ("list", "List and filter issues"),
+                ("show", "Show issue details and history"),
+                ("update", "Update issue fields"),
+                ("triage", "Record council triage verdict and notes"),
+                ("promote", "Promote an issue to a Chronix task"),
+                ("stats", "Show aggregate issue statistics"),
+            ):
+                if sub.startswith(current.lower()):
+                    yield Completion(sub, start_position=-len(current), display_meta=meta)
+            return
+
         if cmd == "config" and arg_pos == 0:
             for sub, meta in (
                 ("show", "Display current configuration"),
