@@ -300,7 +300,7 @@ chronix issue triage i_abcd1234 --council-verdict "accept" \
   --triage-notes "Valid friction item" --urgency medium --json
 
 # Promote an issue by linking an existing Chronix task ID
-chronix issue promote i_abcd1234 <task_id> --triage-notes "Tracked for next sprint" --json
+chronix issue promote i_abcd1234 TASK_ID --triage-notes "Tracked for next sprint" --json
 
 # Aggregate counts by status, category, urgency, task_category, and project
 chronix issue stats --project chronix --json
