@@ -8,9 +8,11 @@ from typing import Any, Optional
 
 from chronix.core.issues import (
     InvalidIssueValueError,
+    IssueAlreadyPromotedError,
     IssueError,
     IssueLedgerStore,
     IssueNotFoundError,
+    IssuePromotionInProgressError,
 )
 from chronix.mcp.errors import command_error, not_found_error, validation_error
 
@@ -367,74 +369,101 @@ def issue_promote(
             }
         except IssueNotFoundError:
             return not_found_error("issue", clean_id)
+        except IssuePromotionInProgressError as exc:
+            return validation_error(str(exc), field="issue_id")
         except InvalidIssueValueError as exc:
             return validation_error(str(exc))
         except (IssueError, sqlite3.Error, OSError) as exc:
             return command_error(str(exc))
 
-    try:
-        issue = store.get_issue(clean_id)
-    except (IssueError, sqlite3.Error, OSError) as exc:
-        return command_error(str(exc))
-    if issue is None:
-        return not_found_error("issue", clean_id)
-    if issue["status"] == "promoted" and issue["promoted_task_id"]:
-        return validation_error(
-            f"Issue '{clean_id}' is already promoted to task "
-            f"'{issue['promoted_task_id']}'. Pass task_id explicitly to relink.",
-            field="task_id",
-        )
     if title is not None and (not isinstance(title, str) or not title.strip()):
         return validation_error("Task title must not be empty.", field="title")
 
-    from chronix.mcp.tools_write import add_task
-
-    effective_duration = DEFAULT_PROMOTED_TASK_DURATION if duration is None else duration
-    effective_title = title.strip() if title is not None else issue["title"]
-    effective_source_token = (
-        source_token if source_token is not None else (issue["project"] or None)
-    )
-    effective_description = (
-        description if description is not None else _build_promoted_task_description(issue)
-    )
-
-    task_result = add_task(
-        duration=effective_duration,
-        title=effective_title,
-        source_token=effective_source_token,
-        task_category=task_category,
-        tab=tab,
-        description=effective_description,
-        external_deadline=external_deadline,
-        user_deadline=user_deadline,
-        mode=mode,
-        track=track,
-        ref=ref,
-        depends=depends,
-        delegation_mode=delegation_mode,
-        orchestration_provider=orchestration_provider,
-        orchestration_id=orchestration_id,
-        assigned_agent=assigned_agent,
-        pr_url=pr_url,
-    )
-    if not task_result.get("ok"):
-        return task_result
-
-    created_task_id = task_result["task_id"]
     try:
-        promoted = store.promote_issue(clean_id, created_task_id, **promote_kwargs)
+        issue, reservation_token = store.reserve_promotion(clean_id, actor=actor)
+    except IssueNotFoundError:
+        return not_found_error("issue", clean_id)
+    except IssueAlreadyPromotedError as exc:
+        return validation_error(str(exc), field="task_id")
+    except IssuePromotionInProgressError as exc:
+        return validation_error(str(exc), field="issue_id")
+    except InvalidIssueValueError as exc:
+        return validation_error(str(exc))
     except (IssueError, sqlite3.Error, OSError) as exc:
-        return command_error(
-            f"Created task '{created_task_id}' but failed to update issue '{clean_id}': {exc}"
+        return command_error(str(exc))
+
+    promoted_ok = False
+    try:
+        effective_title = (
+            title.strip() if title is not None else issue["title"].strip()
+        )
+        if not effective_title:
+            return validation_error("Task title must not be empty.", field="title")
+
+        from chronix.mcp.tools_write import add_task
+
+        effective_duration = DEFAULT_PROMOTED_TASK_DURATION if duration is None else duration
+        effective_source_token = (
+            source_token if source_token is not None else (issue["project"] or None)
+        )
+        effective_description = (
+            description if description is not None else _build_promoted_task_description(issue)
         )
 
-    return {
-        "ok": True,
-        "issue": promoted,
-        "task_id": created_task_id,
-        "task": task_result,
-        "created_task": True,
-    }
+        try:
+            task_result = add_task(
+                duration=effective_duration,
+                title=effective_title,
+                source_token=effective_source_token,
+                task_category=task_category,
+                tab=tab,
+                description=effective_description,
+                external_deadline=external_deadline,
+                user_deadline=user_deadline,
+                mode=mode,
+                track=track,
+                ref=ref,
+                depends=depends,
+                delegation_mode=delegation_mode,
+                orchestration_provider=orchestration_provider,
+                orchestration_id=orchestration_id,
+                assigned_agent=assigned_agent,
+                pr_url=pr_url,
+            )
+        except Exception as exc:
+            return command_error(
+                f"Failed to create task for issue '{clean_id}': {exc}"
+            )
+        if not task_result.get("ok"):
+            return task_result
+
+        created_task_id = task_result["task_id"]
+        try:
+            promoted = store.promote_issue(
+                clean_id,
+                created_task_id,
+                reservation_token=reservation_token,
+                **promote_kwargs,
+            )
+            promoted_ok = True
+        except (IssueError, sqlite3.Error, OSError) as exc:
+            return command_error(
+                f"Created task '{created_task_id}' but failed to update issue '{clean_id}': {exc}"
+            )
+
+        return {
+            "ok": True,
+            "issue": promoted,
+            "task_id": created_task_id,
+            "task": task_result,
+            "created_task": True,
+        }
+    finally:
+        if not promoted_ok:
+            try:
+                store.release_promotion(clean_id, reservation_token)
+            except (IssueError, sqlite3.Error, OSError):
+                pass
 
 
 def issue_stats() -> dict[str, Any]:

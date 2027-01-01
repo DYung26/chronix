@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
+import threading
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -412,6 +415,136 @@ def test_issue_promote_propagates_add_task_error_without_mutating_issue(
     assert still_open is not None
     assert still_open["status"] == "open"
     assert still_open["promoted_task_id"] == ""
+
+    # Reservation was released on failure, so retrying promotion succeeds.
+    retried = tools_issues.issue_promote(issue_id, duration="30m", ref="retry-after-fail")
+    assert retried["ok"] is True
+    assert retried["created_task"] is True
+    assert retried["issue"]["status"] == "promoted"
+
+
+def test_issue_promote_concurrent_callers_only_create_one_task(
+    isolated_env: dict[str, Path],
+) -> None:
+    created = tools_issues.issue_log("Concurrent promotion race", project="chronix")
+    issue_id = created["issue"]["id"]
+
+    start_barrier = threading.Barrier(2)
+    entered_add_task = threading.Event()
+    release_add_task = threading.Event()
+    add_task_calls: list[str] = []
+    calls_lock = threading.Lock()
+
+    def slow_add_task(**kwargs: object) -> dict[str, object]:
+        with calls_lock:
+            idx = len(add_task_calls) + 1
+            task_id = f"task-concurrent-{idx}"
+            add_task_calls.append(task_id)
+        entered_add_task.set()
+        release_add_task.wait(timeout=5.0)
+        return {"ok": True, "task_id": task_id, "project_name": "chronix"}
+
+    results: list[dict[str, object]] = []
+    results_lock = threading.Lock()
+
+    def worker(actor_name: str) -> None:
+        start_barrier.wait(timeout=5.0)
+        res = tools_issues.issue_promote(issue_id, actor=actor_name)
+        with results_lock:
+            results.append(res)
+
+    with patch.object(tools_write, "add_task", side_effect=slow_add_task):
+        t1 = threading.Thread(target=worker, args=("agent-1",))
+        t2 = threading.Thread(target=worker, args=("agent-2",))
+        t1.start()
+        t2.start()
+
+        assert entered_add_task.wait(timeout=5.0)
+        # Wait briefly so the losing thread hits the active reservation before release.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            with results_lock:
+                if len(results) >= 1:
+                    break
+            time.sleep(0.01)
+
+        # Explicit relink while promotion is in progress is also blocked.
+        midflight_link = tools_issues.issue_promote(issue_id, task_id="task-manual-conflict")
+        assert midflight_link["ok"] is False
+        assert midflight_link["error"] == "validation_error"
+
+        release_add_task.set()
+        t1.join(timeout=5.0)
+        t2.join(timeout=5.0)
+
+    assert len(add_task_calls) == 1
+    assert len(results) == 2
+    successes = [r for r in results if r["ok"]]
+    failures = [r for r in results if not r["ok"]]
+    assert len(successes) == 1
+    assert len(failures) == 1
+    assert successes[0]["task_id"] == add_task_calls[0]
+    assert failures[0]["error"] == "validation_error"
+    assert failures[0]["field"] == "issue_id"
+
+    final_issue = IssueLedgerStore().get_issue(issue_id)
+    assert final_issue is not None
+    assert final_issue["status"] == "promoted"
+    assert final_issue["promoted_task_id"] == add_task_calls[0]
+
+    with sqlite3.connect(str(isolated_env["db_path"])) as conn:
+        remaining = conn.execute(
+            "SELECT COUNT(*) FROM issue_promotion_reservations WHERE issue_id = ?",
+            (issue_id,),
+        ).fetchone()[0]
+    assert remaining == 0
+
+
+def test_issue_promote_releases_reservation_on_exception_and_reclaims_expired(
+    isolated_env: dict[str, Path],
+) -> None:
+    created = tools_issues.issue_log("Recover from task crash", project="chronix")
+    issue_id = created["issue"]["id"]
+
+    with patch.object(tools_write, "add_task", side_effect=RuntimeError("boom")):
+        crashed = tools_issues.issue_promote(issue_id)
+    assert crashed["ok"] is False
+    assert crashed["error"] == "command_failed"
+    assert "boom" in crashed["message"]
+
+    # Reservation was released even when add_task raised, so a link failure also recovers.
+    with (
+        patch.object(
+            tools_write,
+            "add_task",
+            return_value={"ok": True, "task_id": "task-orphan-1", "project_name": "chronix"},
+        ),
+        patch.object(
+            IssueLedgerStore,
+            "promote_issue",
+            side_effect=sqlite3.OperationalError("disk full"),
+        ),
+    ):
+        link_failed = tools_issues.issue_promote(issue_id)
+    assert link_failed["ok"] is False
+    assert link_failed["error"] == "command_failed"
+    assert "task-orphan-1" in link_failed["message"]
+
+    # Simulate a crashed process leaving behind an expired reservation.
+    store = IssueLedgerStore()
+    _, stale_token = store.reserve_promotion(issue_id, actor="dead-agent", ttl_seconds=0.01)
+    assert stale_token
+    with sqlite3.connect(str(isolated_env["db_path"])) as conn:
+        conn.execute(
+            "UPDATE issue_promotion_reservations SET expires_at = ? WHERE issue_id = ?",
+            (time.time() - 60.0, issue_id),
+        )
+        conn.commit()
+
+    recovered = tools_issues.issue_promote(issue_id, ref="recovered-after-expiry")
+    assert recovered["ok"] is True
+    assert recovered["created_task"] is True
+    assert recovered["issue"]["status"] == "promoted"
 
 
 def test_mcp_server_registers_issue_tools_and_executes_roundtrip(
