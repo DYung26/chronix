@@ -1056,6 +1056,7 @@ def make_handler(
                                 else _UNSET
                             ),
                             root_task_id=body["root_task_id"] if "root_task_id" in body else _UNSET,
+                            checklist=body.get("checklist"),
                             reason=body.get("reason") or "",
                             actor=body.get("actor") or "user",
                             providers=_get_graph_providers(),

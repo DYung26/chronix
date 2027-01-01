@@ -3939,6 +3939,20 @@ def _graph_update_command(args: list[str]) -> int:
         kwargs["assigned_agent"] = (
             None if flags["--assigned-agent"] in ("-", "none", "") else flags["--assigned-agent"]
         )
+    if "--checklist-file" in flags or "--checklist-json" in flags:
+        import json as _json
+        from pathlib import Path as _Path
+
+        try:
+            raw_text = (
+                _Path(flags["--checklist-file"]).expanduser().read_text(encoding="utf-8")
+                if "--checklist-file" in flags
+                else flags["--checklist-json"]
+            )
+            kwargs["checklist"] = _json.loads(raw_text)
+        except (OSError, ValueError) as exc:
+            print_error(f"Invalid checklist JSON: {exc}")
+            return 1
     if "--pr-url" in flags:
         kwargs["pr_url"] = (
             None if flags["--pr-url"] in ("-", "none", "") else flags["--pr-url"]
@@ -4002,6 +4016,71 @@ def _graph_update_command(args: list[str]) -> int:
     return 0
 
 
+def _graph_checklist_command(args: list[str]) -> int:
+    """Manage checklist templates and validated submissions for graph nodes."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from chronix.core.graph import GraphError, TaskGraphStore
+
+    usage = (
+        "Usage: graph checklist <template|submit|show> <node_id> "
+        "[--file <path>] [--json <json>] [--actor <actor>]"
+    )
+    if len(args) < 2:
+        print_error(usage)
+        return 1
+
+    action = args[0]
+    try:
+        positionals, flags = _parse_graph_flags(
+            args[1:],
+            value_flags={"--file", "--json", "--actor"},
+        )
+    except ValueError as e:
+        print_error(str(e))
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+
+    if not positionals:
+        print_error("Node ID is required.")
+        console.print(f"[dim]{usage}[/dim]")
+        return 1
+    node_id = positionals[0]
+    store = TaskGraphStore()
+
+    try:
+        if action == "template":
+            tpl = store.get_checklist_template(node_id)
+            print(_json.dumps(tpl, indent=2, sort_keys=True))
+            return 0
+        if action == "show":
+            latest = store.get_latest_checklist(node_id)
+            print(_json.dumps(latest, indent=2, sort_keys=True))
+            return 0
+        if action == "submit":
+            if "--file" in flags:
+                raw_text = _Path(flags["--file"]).expanduser().read_text(encoding="utf-8")
+            elif "--json" in flags:
+                raw_text = flags["--json"]
+            else:
+                print_error("Provide --file <path> or --json <json> to submit a checklist.")
+                return 1
+            payload = _json.loads(raw_text)
+            res = store.submit_checklist(
+                node_id,
+                payload,
+                actor=flags.get("--actor", "agent"),
+            )
+            print(_json.dumps(res, indent=2, sort_keys=True))
+            return 0
+        print_error(f"Unknown checklist action '{action}'. Expected: template, submit, show")
+        return 1
+    except (OSError, ValueError, GraphError) as exc:
+        print_error(str(exc))
+        return 1
+
+
 def _graph_done_command(args: list[str]) -> int:
     """Shortcut for marking a graph subtask done with required actor/delegation metadata."""
     from chronix.core.graph import GraphError, TaskGraphStore
@@ -4009,7 +4088,8 @@ def _graph_done_command(args: list[str]) -> int:
     usage = (
         "Usage: graph done <id> [--delegation-mode <human|provider_agent|internal_subagent>] "
         "[--provider <name>] [--orchestration-id <id>] [--assigned-agent <agent>] "
-        "[--assignee <name>] [--reason <why>] [--actor <actor>]"
+        "[--assignee <name>] [--checklist-file <path>] [--checklist-json <json>] "
+        "[--reason <why>] [--actor <actor>]"
     )
     try:
         positionals, flags = _parse_graph_flags(
@@ -4022,6 +4102,8 @@ def _graph_done_command(args: list[str]) -> int:
                 "--assigned-agent",
                 "--pr-url",
                 "--assignee",
+                "--checklist-file",
+                "--checklist-json",
                 "--reason",
                 "--actor",
             },
@@ -4059,6 +4141,20 @@ def _graph_done_command(args: list[str]) -> int:
         kwargs["assigned_agent"] = (
             None if flags["--assigned-agent"] in ("-", "none", "") else flags["--assigned-agent"]
         )
+    if "--checklist-file" in flags or "--checklist-json" in flags:
+        import json as _json
+        from pathlib import Path as _Path
+
+        try:
+            raw_text = (
+                _Path(flags["--checklist-file"]).expanduser().read_text(encoding="utf-8")
+                if "--checklist-file" in flags
+                else flags["--checklist-json"]
+            )
+            kwargs["checklist"] = _json.loads(raw_text)
+        except (OSError, ValueError) as exc:
+            print_error(f"Invalid checklist JSON: {exc}")
+            return 1
     if "--pr-url" in flags:
         kwargs["pr_url"] = (
             None if flags["--pr-url"] in ("-", "none", "") else flags["--pr-url"]
@@ -4297,7 +4393,8 @@ def graph_command(args: list[str]) -> int:
         console.print("  graph prompt --root-task <task_id> --output-file <private_path>")
         console.print("  graph add <title> [--project <p>] [--category <directory|non_directory|no_project>] [--parent <id>] [--discovered-from <id>] [--depends <id1,id2>] [--root-task <task_id>] [--plan <text>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>]")
         console.print("  graph update <id> [--title <t>] [--status <s>] [--plan <text>] [--parent <id>] [--assignee <name>] [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--project <p>] [--category <c>] [--reason <why>]")
-        console.print("  graph done <id> [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--assignee <name>] [--reason <why>]")
+        console.print("  graph done <id> [--delegation-mode <m>] [--provider <p>] [--orchestration-id <oid>] [--assigned-agent <a>] [--assignee <name>] [--checklist-file <path>] [--checklist-json <json>] [--reason <why>]")
+        console.print("  graph checklist <template|submit|show> <node_id> [--file <path>] [--json <json>] [--actor <actor>]")
         console.print("  graph show [<id>] [--project <p>] [--category <directory|non_directory|no_project>] [--mermaid]")
         console.print("  graph card [<id>] [--root-task <task_id>] [--project <p>] [--json] [--watch <seconds>]")
         console.print("  graph history <id>")
@@ -4311,6 +4408,7 @@ def graph_command(args: list[str]) -> int:
         "prompt": _graph_prompt_command,
         "update": _graph_update_command,
         "done": _graph_done_command,
+        "checklist": _graph_checklist_command,
         "show": _graph_show_command,
         "card": _graph_card_command,
         "history": _graph_history_command,

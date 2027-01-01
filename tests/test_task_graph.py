@@ -264,12 +264,15 @@ def test_evolution_history_captures_exact_diffs_and_reasons(tmp_path: Path):
     )
     assert v2["version"] == 2
 
+    from tests.test_checklist_submission_gate import _valid_base_checklist
+
     v3 = store.update_node(
         node["id"],
         title="Implement adaptive sync",
         status="done",
         assignee="agent-1",
         delegation_mode="internal_subagent",
+        checklist=_valid_base_checklist(),
         reason="shipped with tests",
         actor="agent-1",
     )
