@@ -254,6 +254,7 @@ def _safe_storage_filename(attachment_id: str, clean_filename: str) -> str:
 
 def _normalize_mime_type(mime_type: Optional[str], clean_filename: str) -> str:
     raw = (mime_type or "").split(";")[0].strip().lower()
+    raw = "".join(ch for ch in raw if 32 < ord(ch) < 127)
     if not raw or "/" not in raw:
         guessed, _ = mimetypes.guess_type(clean_filename)
         raw = (guessed or "application/octet-stream").lower()

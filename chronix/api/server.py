@@ -57,6 +57,15 @@ ALLOWED_ORIGINS = frozenset(
     }
 )
 
+
+def _lookup_allowed_origin(origin: Optional[str]) -> Optional[str]:
+    if not origin:
+        return None
+    for allowed in ALLOWED_ORIGINS:
+        if origin == allowed:
+            return allowed
+    return None
+
 DEFAULT_STATIC_DIR = Path(__file__).resolve().parent.parent / "web" / "dist"
 
 
@@ -436,7 +445,9 @@ def _parse_multipart_upload(
 
 
 def _content_disposition_for_attachment(filename: str, mime_type: str) -> str:
-    safe_name = filename.replace('"', "_").replace("\r", "").replace("\n", "")
+    safe_name = "".join(
+        ch for ch in filename if 32 <= ord(ch) < 127 and ch not in ('"', "\\", ";")
+    ).strip() or "attachment"
     if mime_type.lower() in SAFE_INLINE_IMAGE_MIME_TYPES:
         return f'inline; filename="{safe_name}"'
     return f'attachment; filename="{safe_name}"'
@@ -550,11 +561,11 @@ def make_handler(
 
     class ChronixAPIHandler(BaseHTTPRequestHandler):
         def _send_cors_headers(self, *, methods: str = "GET, OPTIONS") -> bool:
-            origin = self.headers.get("Origin")
-            if origin not in ALLOWED_ORIGINS:
+            allowed_origin = _lookup_allowed_origin(self.headers.get("Origin"))
+            if allowed_origin is None:
                 return False
 
-            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Origin", allowed_origin)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", methods)
             self.send_header("Access-Control-Allow-Headers", "Accept, Content-Type")
@@ -904,7 +915,10 @@ def make_handler(
                             f"Attachment '{decoded_id}' not found."
                         )
                     meta, raw_bytes = loaded
-                    mime_type = str(meta.get("mime_type") or "application/octet-stream")
+                    raw_mime = str(meta.get("mime_type") or "application/octet-stream")
+                    mime_type = "".join(
+                        ch for ch in raw_mime if 32 < ord(ch) < 127 and ch != ";"
+                    ).lower() or "application/octet-stream"
                     disposition = _content_disposition_for_attachment(
                         str(meta.get("filename") or decoded_id),
                         mime_type,
