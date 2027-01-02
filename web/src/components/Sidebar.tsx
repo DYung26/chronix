@@ -1,4 +1,5 @@
 import {
+  Bug,
   CalendarClock,
   Command,
   FolderKanban,
@@ -45,6 +46,7 @@ const NAV_ITEMS: Array<{
   { id: "projects", label: "Projects", shortcut: "4", icon: FolderKanban },
   { id: "blocks", label: "Rhythm & Config", shortcut: "5", icon: SlidersHorizontal },
   { id: "graph", label: "Task Graph", shortcut: "6", icon: GitBranch },
+  { id: "issues", label: "Issues", shortcut: "7", icon: Bug },
 ];
 
 export function Sidebar({

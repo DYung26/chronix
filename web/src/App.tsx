@@ -17,6 +17,7 @@ import { BacklogView } from "./components/BacklogView";
 import { ProjectsView } from "./components/ProjectsView";
 import { BlocksSettingsView } from "./components/BlocksSettingsView";
 import { TaskGraphView } from "./components/TaskGraphView";
+import { IssueLedgerView } from "./components/IssueLedgerView";
 import { TaskInspectorDrawer } from "./components/TaskInspectorDrawer";
 import { TaskFormModal } from "./components/TaskFormModal";
 import { CommandPalette } from "./components/CommandPalette";
@@ -31,6 +32,7 @@ const VIEW_KEYS: Record<string, NavView> = {
   "4": "projects",
   "5": "blocks",
   "6": "graph",
+  "7": "issues",
 };
 
 export function App() {
@@ -43,7 +45,8 @@ export function App() {
       v === "backlog" ||
       v === "projects" ||
       v === "blocks" ||
-      v === "graph"
+      v === "graph" ||
+      v === "issues"
     ) {
       return v;
     }
@@ -563,6 +566,14 @@ export function App() {
             <TaskGraphView
               projects={projects}
               initialRootTaskId={graphRootTaskId}
+              refreshKey={refreshKey}
+              onToast={pushToast}
+            />
+          )}
+
+          {view === "issues" && (
+            <IssueLedgerView
+              projects={projects}
               refreshKey={refreshKey}
               onToast={pushToast}
             />

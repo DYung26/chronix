@@ -2,7 +2,7 @@ export type ExecutionMode = "atomic" | "flex" | "contiguous_preferred";
 export type ExecutionTrack = "auto" | "primary" | "secondary";
 export type ResolvedTrack = "primary" | "secondary";
 export type UrgencyTier = "hard" | "soft" | "computed" | "ageing" | "completed";
-export type NavView = "today" | "horizon" | "backlog" | "projects" | "blocks" | "graph";
+export type NavView = "today" | "horizon" | "backlog" | "projects" | "blocks" | "graph" | "issues";
 export type TaskSortOption =
   | "updated_desc"
   | "created_desc"
@@ -375,4 +375,150 @@ export interface ToastMessage {
   detail?: string;
   actionLabel?: string;
   onAction?: () => void;
+}
+
+export type IssueCategory =
+  | "error"
+  | "slowness"
+  | "wrong_behavior"
+  | "stale_skill"
+  | "stale_agents_md"
+  | "transient"
+  | "ux_friction"
+  | "other";
+
+export type IssueUrgency = "petty" | "low" | "medium" | "high" | "critical";
+
+export type IssueStatus =
+  | "open"
+  | "triaged"
+  | "promoted"
+  | "resolved"
+  | "wont_fix"
+  | "duplicate";
+
+export interface IssueAttachment {
+  id: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  is_image: boolean;
+  url: string;
+  issue_id: string | null;
+  created_at: string;
+}
+
+export interface IssueQuote {
+  text: string;
+  note?: string;
+  source_ref?: string;
+}
+
+export interface SessionCatalogEntry {
+  ref_id: string;
+  channel: "web" | "cli" | string;
+  provider: string;
+  lifecycle: "live" | "historical" | string;
+  title: string;
+  url?: string;
+  session_id?: string;
+  project?: string;
+  updated_at?: string;
+  created_at?: string;
+  device?: string;
+  account?: string;
+}
+
+export type IssueSessionRef = string | Record<string, string>;
+
+export interface IssueItem {
+  id: string;
+  title: string;
+  summary: string;
+  details: string;
+  proposed_fix: string;
+  why_it_matters: string;
+  category: IssueCategory;
+  urgency: IssueUrgency;
+  status: IssueStatus;
+  project: string;
+  task_category: TaskCategory;
+  source_agent: string;
+  source_session_id: string;
+  evidence_refs: string[];
+  tags: string[];
+  quotes: IssueQuote[];
+  session_refs: IssueSessionRef[];
+  attachments?: IssueAttachment[];
+  occurrence_count: number;
+  council_verdict: unknown;
+  triage_notes: string;
+  promoted_task_id: string | null;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface IssueStatsResponse {
+  ok: boolean;
+  total: number;
+  total_occurrences: number;
+  by_status: Record<string, number>;
+  by_category: Record<string, number>;
+  by_urgency: Record<string, number>;
+  by_task_category: Record<string, number>;
+  by_project: Record<string, number>;
+}
+
+export interface SessionCatalogResponse {
+  ok: boolean;
+  source: "maestro" | "unavailable" | string;
+  count: number;
+  sessions: SessionCatalogEntry[];
+  warning?: string;
+}
+
+export interface IssueDispatchInfo {
+  ok: boolean;
+  dispatched?: boolean;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export interface CreateIssuePayload {
+  title: string;
+  summary?: string;
+  details?: string;
+  proposed_fix?: string;
+  why_it_matters?: string;
+  category?: IssueCategory;
+  urgency?: IssueUrgency;
+  status?: IssueStatus;
+  project?: string;
+  tags?: string[];
+  quotes?: IssueQuote[];
+  session_refs?: IssueSessionRef[];
+  attachment_ids?: string[];
+  dispatch_now?: boolean;
+  deduplicate?: boolean;
+  actor?: string;
+}
+
+export interface UpdateIssuePayload {
+  title?: string;
+  summary?: string;
+  details?: string;
+  proposed_fix?: string;
+  why_it_matters?: string;
+  category?: IssueCategory;
+  urgency?: IssueUrgency;
+  status?: IssueStatus;
+  project?: string;
+  tags?: string[];
+  quotes?: IssueQuote[];
+  session_refs?: IssueSessionRef[];
+  triage_notes?: string;
+  actor?: string;
+  reason?: string;
 }
