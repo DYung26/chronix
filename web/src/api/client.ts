@@ -2,20 +2,28 @@ import type {
   BlocksResponse,
   ConfigResponse,
   CreatedProjectInfo,
+  CreateIssuePayload,
   DeadlinePreviewItem,
   DelegationMode,
   GraphNode,
   GraphNodeStatus,
   GraphResponse,
   GraphRevision,
+  IssueAttachment,
+  IssueDispatchInfo,
+  IssueItem,
+  IssueSessionRef,
+  IssueStatsResponse,
   OrchestrationProvider,
   ProjectInfo,
   ScheduleResponse,
+  SessionCatalogResponse,
   StatusResponse,
   SyncConflict,
   TaskDetail,
   TaskItem,
   TodayResponse,
+  UpdateIssuePayload,
 } from "../types";
 
 export class ApiError extends Error {
@@ -481,4 +489,133 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  listIssues: (opts?: {
+    status?: string;
+    category?: string;
+    urgency?: string;
+    project?: string;
+    task_category?: string;
+    source_agent?: string;
+    tag?: string;
+    q?: string;
+    limit?: number;
+    offset?: number;
+  }) => {
+    const params = new URLSearchParams();
+    if (opts?.status && opts.status !== "all") params.set("status", opts.status);
+    if (opts?.category && opts.category !== "all") params.set("category", opts.category);
+    if (opts?.urgency && opts.urgency !== "all") params.set("urgency", opts.urgency);
+    if (opts?.project) params.set("project", opts.project);
+    if (opts?.task_category && opts.task_category !== "all") params.set("task_category", opts.task_category);
+    if (opts?.source_agent) params.set("source_agent", opts.source_agent);
+    if (opts?.tag) params.set("tag", opts.tag);
+    if (opts?.q) params.set("q", opts.q);
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    if (opts?.offset !== undefined) params.set("offset", String(opts.offset));
+    const q = params.toString();
+    return request<{ ok: boolean; count: number; issues: IssueItem[] }>(
+      `/api/issues${q ? `?${q}` : ""}`
+    );
+  },
+
+  getIssueStats: () => request<IssueStatsResponse>("/api/issues/stats"),
+
+  createIssue: (payload: CreateIssuePayload) =>
+    request<{ ok: boolean; issue: IssueItem; dispatch?: IssueDispatchInfo }>("/api/issues", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  updateIssue: (issueId: string, payload: UpdateIssuePayload) =>
+    request<{ ok: boolean; issue: IssueItem }>(`/api/issues/${encodeURIComponent(issueId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  uploadIssueAttachment: (
+    file: File,
+    opts?: { issueId?: string; onProgress?: (pct: number) => void }
+  ): Promise<{ ok: boolean; attachment: IssueAttachment }> =>
+    new Promise((resolve, reject) => {
+      const formData = new FormData();
+      formData.append("file", file, file.name || "attachment");
+      if (opts?.issueId) formData.append("issue_id", opts.issueId);
+
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/issues/attachments");
+      xhr.setRequestHeader("Accept", "application/json");
+
+      if (opts?.onProgress && xhr.upload) {
+        xhr.upload.onprogress = (ev) => {
+          if (ev.lengthComputable && ev.total > 0) {
+            opts.onProgress?.(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+          }
+        };
+      }
+
+      xhr.onload = () => {
+        let data: Record<string, unknown> = {};
+        try {
+          data = JSON.parse(xhr.responseText || "{}");
+        } catch {
+          reject(new ApiError(xhr.status, "parse_error", xhr.statusText || "Invalid JSON response"));
+          return;
+        }
+        if (xhr.status >= 200 && xhr.status < 300 && data.ok !== false && data.attachment) {
+          opts?.onProgress?.(100);
+          resolve(data as { ok: boolean; attachment: IssueAttachment });
+        } else {
+          reject(
+            new ApiError(
+              xhr.status,
+              String(data.error || "upload_failed"),
+              String(data.message || data.error || xhr.statusText || "Upload failed"),
+              data
+            )
+          );
+        }
+      };
+
+      xhr.onerror = () => {
+        reject(new ApiError(0, "network_error", "Network error while uploading attachment"));
+      };
+
+      xhr.send(formData);
+    }),
+
+  deleteIssueAttachment: (attachmentId: string) =>
+    request<{ ok: boolean; deleted: boolean; id: string }>(
+      `/api/issues/attachments/${encodeURIComponent(attachmentId)}`,
+      { method: "DELETE" }
+    ),
+
+  getSessionsCatalog: (opts?: {
+    q?: string;
+    channel?: "web" | "cli" | "";
+    lifecycle?: "live" | "historical" | "";
+    provider?: string;
+    limit?: number;
+  }) => {
+    const params = new URLSearchParams();
+    if (opts?.q) params.set("q", opts.q);
+    if (opts?.channel) params.set("channel", opts.channel);
+    if (opts?.lifecycle) params.set("lifecycle", opts.lifecycle);
+    if (opts?.provider) params.set("provider", opts.provider);
+    if (opts?.limit !== undefined) params.set("limit", String(opts.limit));
+    const q = params.toString();
+    return request<SessionCatalogResponse>(`/api/sessions/catalog${q ? `?${q}` : ""}`);
+  },
+
+  dispatchIssue: (
+    issueId: string,
+    payload?: { note?: string; session_refs?: IssueSessionRef[]; urgency?: string }
+  ) =>
+    request<{ ok: boolean; issue_id: string; dispatched: boolean; dispatch?: Record<string, unknown> }>(
+      `/api/issues/${encodeURIComponent(issueId)}/dispatch`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+      }
+    ),
 };
