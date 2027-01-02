@@ -771,7 +771,7 @@ def _build_description_update_requests(
     return requests
 
 
-_CHECKBOX_PATTERN = re.compile(r"^-\s*\[\s*([xX]?)\s*\]\s*")
+_CHECKBOX_PATTERN = re.compile(r"^-\s*\[\s*(?:([xX])\s*)?\]\s*")
 
 _BULLET_PRESET_PLAIN = "BULLET_DISC_CIRCLE_SQUARE"
 _BULLET_PRESET_CHECKBOX = "BULLET_CHECKBOX"
@@ -828,7 +828,7 @@ def _format_description_text(
         leading_ws = line[: len(line) - len(stripped)]
         checkbox_match = _CHECKBOX_PATTERN.match(stripped)
         is_checkbox = checkbox_match is not None
-        is_checked_box = is_checkbox and checkbox_match.group(1) != ""
+        is_checked_box = is_checkbox and bool(checkbox_match.group(1))
         is_bullet = not is_checkbox and stripped[:2] in ("- ", "* ")
         is_escaped = stripped[:3] in ("\\- ", "\\* ")
 

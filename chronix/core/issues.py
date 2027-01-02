@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import math
+import mimetypes
 import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import time
 import uuid
 from contextlib import contextmanager
@@ -24,7 +28,12 @@ from chronix.core.taxonomy import (
 
 DEFAULT_ISSUE_DB_PATH = Path.home() / ".local" / "share" / "chronix" / "issue_ledger.db"
 ISSUE_DB_ENV_VAR = "CHRONIX_ISSUE_DB"
+ISSUE_ATTACHMENTS_DIR_ENV_VAR = "CHRONIX_ISSUE_ATTACHMENTS_DIR"
 DEFAULT_PROMOTION_RESERVATION_TTL_SECONDS = 300.0
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
+SAFE_INLINE_IMAGE_MIME_TYPES: frozenset[str] = frozenset(
+    {"image/png", "image/jpeg", "image/webp", "image/gif"}
+)
 
 IssueCategory = Literal[
     "error",
@@ -67,7 +76,12 @@ VALID_STATUSES: tuple[IssueStatus, ...] = (
 
 DEDUPE_ACTIVE_STATUSES: tuple[IssueStatus, ...] = ("open", "triaged", "promoted")
 
-JSON_FIELDS = frozenset({"evidence_refs", "tags", "council_verdict"})
+JSON_FIELDS = frozenset({"evidence_refs", "tags", "council_verdict", "quotes", "session_refs"})
+
+_DB_COLUMN_MAP: dict[str, str] = {
+    "quotes": "quotes_json",
+    "session_refs": "session_refs_json",
+}
 
 PUBLIC_FIELDS: tuple[str, ...] = (
     "id",
@@ -85,6 +99,8 @@ PUBLIC_FIELDS: tuple[str, ...] = (
     "source_session_id",
     "evidence_refs",
     "tags",
+    "quotes",
+    "session_refs",
     "occurrence_count",
     "council_verdict",
     "triage_notes",
@@ -109,6 +125,8 @@ MUTABLE_FIELDS: tuple[str, ...] = (
     "source_session_id",
     "evidence_refs",
     "tags",
+    "quotes",
+    "session_refs",
     "occurrence_count",
     "council_verdict",
     "triage_notes",
@@ -116,6 +134,9 @@ MUTABLE_FIELDS: tuple[str, ...] = (
 )
 
 _WHITESPACE_RE = re.compile(r"\s+")
+_ATTACHMENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_SAFE_EXT_RE = re.compile(r"^\.[A-Za-z0-9]{1,12}$")
+_UNSAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _DERIVED_DEDUP_PREFIX = "fp:"
 _EXPLICIT_DEDUP_PREFIX = "key:"
 
@@ -140,6 +161,14 @@ class IssuePromotionInProgressError(InvalidIssueValueError):
     """Raised when another caller currently holds the promotion reservation."""
 
 
+class AttachmentNotFoundError(IssueNotFoundError):
+    """Raised when a referenced attachment ID does not exist."""
+
+
+class AttachmentTooLargeError(InvalidIssueValueError):
+    """Raised when an uploaded attachment exceeds the maximum allowed size."""
+
+
 class _UnsetType:
     """Sentinel distinguishing omitted optional update arguments from None."""
 
@@ -162,8 +191,78 @@ def resolve_issue_db_path(db_path: Optional[str | Path] = None) -> Path | str:
     return Path(raw).expanduser()
 
 
+def resolve_issue_attachments_dir(
+    db_path: Path | str,
+    attachments_dir: Optional[str | Path] = None,
+) -> Path:
+    """Resolve the attachment storage directory from argument, env var, or DB dir."""
+    if attachments_dir is not None:
+        return Path(attachments_dir).expanduser().resolve()
+    env_dir = os.environ.get(ISSUE_ATTACHMENTS_DIR_ENV_VAR, "").strip()
+    if env_dir:
+        return Path(env_dir).expanduser().resolve()
+    if db_path == ":memory:":
+        temp_dir = Path(tempfile.mkdtemp(prefix="chronix-issue-attachments-")).resolve()
+        atexit.register(lambda d=temp_dir: shutil.rmtree(d, ignore_errors=True))
+        return temp_dir
+    return Path(db_path).resolve().parent / "attachments"
+
+
 def _generate_issue_id() -> str:
     return f"i_{uuid.uuid4().hex[:8]}"
+
+
+def _generate_attachment_id() -> str:
+    return f"a_{uuid.uuid4().hex[:12]}"
+
+
+def _validate_attachment_id(attachment_id: Any) -> str:
+    if not isinstance(attachment_id, str):
+        raise InvalidIssueValueError("attachment_id must be a string.")
+    clean = attachment_id.strip()
+    if not clean or not _ATTACHMENT_ID_RE.fullmatch(clean):
+        raise InvalidIssueValueError("Invalid attachment_id.")
+    return clean
+
+
+def _sanitize_filename(filename: Any) -> str:
+    if not isinstance(filename, str):
+        raise InvalidIssueValueError("filename must be a string.")
+    raw = filename.replace("\\", "/").strip()
+    if not raw or "\x00" in raw:
+        raise InvalidIssueValueError("filename must be a valid non-empty string.")
+    base = raw.split("/")[-1].strip()
+    if not base or base in (".", ".."):
+        raise InvalidIssueValueError("filename must not be empty or a traversal path.")
+    cleaned = _UNSAFE_FILENAME_RE.sub("_", base).strip("._")
+    if not cleaned:
+        cleaned = "attachment"
+    if len(cleaned) > 180:
+        stem, dot, ext = cleaned.rpartition(".")
+        if dot and len(ext) <= 12:
+            cleaned = f"{stem[: 180 - len(ext) - 1]}.{ext}"
+        else:
+            cleaned = cleaned[:180]
+    return cleaned
+
+
+def _safe_storage_filename(attachment_id: str, clean_filename: str) -> str:
+    suffix = Path(clean_filename).suffix.lower()
+    ext = suffix if _SAFE_EXT_RE.fullmatch(suffix) else ""
+    return f"{attachment_id}{ext}"
+
+
+def _normalize_mime_type(mime_type: Optional[str], clean_filename: str) -> str:
+    raw = (mime_type or "").split(";")[0].strip().lower()
+    raw = "".join(ch for ch in raw if 32 < ord(ch) < 127)
+    if not raw or "/" not in raw:
+        guessed, _ = mimetypes.guess_type(clean_filename)
+        raw = (guessed or "application/octet-stream").lower()
+    return raw
+
+
+def _db_column(field_name: str) -> str:
+    return _DB_COLUMN_MAP.get(field_name, field_name)
 
 
 def _normalize_text(value: Any, field_name: str) -> str:
@@ -256,6 +355,93 @@ def _normalize_verdict(value: Any) -> Any:
     return json.loads(encoded)
 
 
+def _normalize_quotes(value: Any) -> list[dict[str, str]]:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise InvalidIssueValueError("quotes must be a list of objects.")
+    result: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            raise InvalidIssueValueError("Each quote item must be an object.")
+        text = _normalize_required_text(item.get("text"), "quote.text")
+        entry: dict[str, str] = {"text": text}
+        if item.get("note") is not None:
+            note = _normalize_text(item.get("note"), "quote.note")
+            if note:
+                entry["note"] = note
+        if item.get("source_ref") is not None:
+            source_ref = _normalize_text(item.get("source_ref"), "quote.source_ref")
+            if source_ref:
+                entry["source_ref"] = source_ref
+        result.append(entry)
+    return result
+
+
+def _normalize_session_refs(value: Any) -> list[str | dict[str, str]]:
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)):
+        raise InvalidIssueValueError("session_refs must be a list.")
+    result: list[str | dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value:
+        if isinstance(item, str):
+            clean = item.strip()
+            if not clean:
+                continue
+            key = f"s:{clean}"
+            if key not in seen:
+                seen.add(key)
+                result.append(clean)
+        elif isinstance(item, dict):
+            entry: dict[str, str] = {}
+            for k, v in item.items():
+                if not isinstance(k, str):
+                    continue
+                if v is None:
+                    continue
+                if not isinstance(v, str):
+                    raise InvalidIssueValueError(
+                        f"session_refs object field '{k}' must be a string."
+                    )
+                val = v.strip()
+                if val:
+                    entry[k.strip()] = val
+            if not entry:
+                raise InvalidIssueValueError(
+                    "session_refs object items must contain at least one non-empty string field."
+                )
+            key = f"d:{json.dumps(entry, sort_keys=True)}"
+            if key not in seen:
+                seen.add(key)
+                result.append(entry)
+        else:
+            raise InvalidIssueValueError(
+                "session_refs items must be strings or objects."
+            )
+    return result
+
+
+def _merge_session_refs(
+    existing: list[str | dict[str, str]],
+    additions: list[str | dict[str, str]],
+) -> list[str | dict[str, str]]:
+    merged = list(existing)
+    seen: set[str] = set()
+    for item in existing:
+        if isinstance(item, str):
+            seen.add(f"s:{item}")
+        else:
+            seen.add(f"d:{json.dumps(item, sort_keys=True)}")
+    for item in additions:
+        key = f"s:{item}" if isinstance(item, str) else f"d:{json.dumps(item, sort_keys=True)}"
+        if key not in seen:
+            seen.add(key)
+            merged.append(item)
+    return merged
+
+
 def _dedupe_fingerprint(
     *,
     title: str,
@@ -289,15 +475,26 @@ class IssueLedgerStore:
         db_path: Optional[str | Path] = None,
         *,
         registry_path: Optional[str | Path] = None,
+        attachments_dir: Optional[str | Path] = None,
     ) -> None:
         resolved = resolve_issue_db_path(db_path)
         self.db_path = resolved
         self._registry_path = registry_path
+        self._attachments_dir_override = attachments_dir
+        self._attachments_dir: Optional[Path] = None
         self._memory_conn: Optional[sqlite3.Connection] = None
         if resolved != ":memory:":
             assert isinstance(resolved, Path)
             resolved.parent.mkdir(parents=True, exist_ok=True)
         self._init_schema()
+
+    @property
+    def attachments_dir(self) -> Path:
+        if self._attachments_dir is None:
+            self._attachments_dir = resolve_issue_attachments_dir(
+                self.db_path, self._attachments_dir_override
+            )
+        return self._attachments_dir
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -359,6 +556,8 @@ class IssueLedgerStore:
                     source_session_id TEXT NOT NULL DEFAULT '',
                     evidence_refs TEXT NOT NULL DEFAULT '[]',
                     tags TEXT NOT NULL DEFAULT '[]',
+                    quotes_json TEXT NOT NULL DEFAULT '[]',
+                    session_refs_json TEXT NOT NULL DEFAULT '[]',
                     occurrence_count INTEGER NOT NULL DEFAULT 1,
                     council_verdict TEXT NOT NULL DEFAULT '""',
                     triage_notes TEXT NOT NULL DEFAULT '',
@@ -409,8 +608,35 @@ class IssueLedgerStore:
                     reserved_at TEXT NOT NULL,
                     expires_at REAL NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS issue_attachments (
+                    id TEXT PRIMARY KEY,
+                    issue_id TEXT,
+                    filename TEXT NOT NULL,
+                    mime_type TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    storage_path TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    is_image INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_issue_attachments_issue_id
+                    ON issue_attachments(issue_id);
                 """
             )
+            existing_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(issues)").fetchall()
+            }
+            if "quotes_json" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE issues ADD COLUMN quotes_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "session_refs_json" not in existing_cols:
+                conn.execute(
+                    "ALTER TABLE issues ADD COLUMN session_refs_json TEXT NOT NULL DEFAULT '[]'"
+                )
 
     @staticmethod
     def _row_to_issue(row: sqlite3.Row) -> dict[str, Any]:
@@ -430,6 +656,8 @@ class IssueLedgerStore:
             "source_session_id": row["source_session_id"],
             "evidence_refs": _decode_json_value(row["evidence_refs"], "evidence_refs"),
             "tags": _decode_json_value(row["tags"], "tags"),
+            "quotes": _decode_json_value(row["quotes_json"], "quotes"),
+            "session_refs": _decode_json_value(row["session_refs_json"], "session_refs"),
             "occurrence_count": int(row["occurrence_count"]),
             "council_verdict": _decode_json_value(row["council_verdict"], "council_verdict"),
             "triage_notes": row["triage_notes"],
@@ -438,6 +666,262 @@ class IssueLedgerStore:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    @staticmethod
+    def _row_to_attachment(row: sqlite3.Row) -> dict[str, Any]:
+        att_id = row["id"]
+        return {
+            "id": att_id,
+            "filename": row["filename"],
+            "mime_type": row["mime_type"],
+            "size_bytes": int(row["size_bytes"]),
+            "sha256": row["sha256"],
+            "is_image": bool(row["is_image"]),
+            "url": f"/api/issues/attachments/{att_id}",
+            "issue_id": row["issue_id"],
+            "created_at": row["created_at"],
+        }
+
+    def _resolve_attachment_path(self, storage_path: str) -> Path:
+        base = self.attachments_dir.resolve()
+        if not storage_path or "\x00" in storage_path or "/" in storage_path or "\\" in storage_path:
+            raise InvalidIssueValueError("Invalid attachment storage path.")
+        candidate = (base / storage_path).resolve()
+        try:
+            candidate.relative_to(base)
+        except ValueError as exc:
+            raise InvalidIssueValueError("Attachment path escapes storage directory.") from exc
+        return candidate
+
+    @staticmethod
+    def _fetch_attachments_map(
+        conn: sqlite3.Connection, issue_ids: list[str]
+    ) -> dict[str, list[dict[str, Any]]]:
+        if not issue_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in issue_ids)
+        rows = conn.execute(
+            f"""
+            SELECT * FROM issue_attachments
+            WHERE issue_id IN ({placeholders})
+            ORDER BY created_at ASC, id ASC
+            """,
+            issue_ids,
+        ).fetchall()
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            att = IssueLedgerStore._row_to_attachment(row)
+            grouped.setdefault(row["issue_id"], []).append(att)
+        return grouped
+
+    def _link_attachments_in_txn(
+        self,
+        conn: sqlite3.Connection,
+        issue_id: str,
+        attachment_ids: Iterable[str],
+    ) -> list[dict[str, Any]]:
+        self._fetch_row_or_raise(conn, issue_id)
+        if isinstance(attachment_ids, (str, bytes)):
+            raise InvalidIssueValueError("attachment_ids must be a list of strings.")
+        clean_ids: list[str] = []
+        seen: set[str] = set()
+        for raw_id in attachment_ids:
+            att_id = _validate_attachment_id(raw_id)
+            if att_id not in seen:
+                seen.add(att_id)
+                clean_ids.append(att_id)
+        for att_id in clean_ids:
+            row = conn.execute(
+                "SELECT id, issue_id FROM issue_attachments WHERE id = ?", (att_id,)
+            ).fetchone()
+            if row is None:
+                raise AttachmentNotFoundError(f"Attachment '{att_id}' not found.")
+            if row["issue_id"] is not None and row["issue_id"] != issue_id:
+                raise InvalidIssueValueError(
+                    f"Attachment '{att_id}' is already linked to another issue."
+                )
+        for att_id in clean_ids:
+            conn.execute(
+                "UPDATE issue_attachments SET issue_id = ? WHERE id = ?",
+                (issue_id, att_id),
+            )
+        rows = conn.execute(
+            """
+            SELECT * FROM issue_attachments
+            WHERE issue_id = ?
+            ORDER BY created_at ASC, id ASC
+            """,
+            (issue_id,),
+        ).fetchall()
+        return [self._row_to_attachment(row) for row in rows]
+
+    def save_attachment(
+        self,
+        filename: str,
+        content: bytes,
+        *,
+        mime_type: Optional[str] = None,
+        issue_id: Optional[str] = None,
+    ) -> dict[str, Any]:
+        """Persist attachment bytes on disk and record metadata in SQLite."""
+        if not isinstance(content, (bytes, bytearray)):
+            raise InvalidIssueValueError("Attachment content must be bytes.")
+        data = bytes(content)
+        if len(data) > MAX_ATTACHMENT_BYTES:
+            raise AttachmentTooLargeError(
+                f"Attachment exceeds maximum size of {MAX_ATTACHMENT_BYTES} bytes."
+            )
+        clean_filename = _sanitize_filename(filename)
+        clean_mime = _normalize_mime_type(mime_type, clean_filename)
+        is_image = 1 if clean_mime in SAFE_INLINE_IMAGE_MIME_TYPES else 0
+        sha256 = hashlib.sha256(data).hexdigest()
+
+        clean_issue_id: Optional[str] = None
+        if issue_id is not None and str(issue_id).strip():
+            clean_issue_id = _normalize_required_text(issue_id, "issue_id")
+
+        att_id = _generate_attachment_id()
+        storage_name = _safe_storage_filename(att_id, clean_filename)
+        att_dir = self.attachments_dir
+        att_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(str(att_dir), 0o700)
+        except OSError:
+            pass
+        target_path = self._resolve_attachment_path(storage_name)
+        tmp_path = target_path.with_suffix(f"{target_path.suffix}.tmp-{uuid.uuid4().hex[:8]}")
+
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if clean_issue_id is not None:
+                self._fetch_row_or_raise(conn, clean_issue_id)
+            while conn.execute(
+                "SELECT 1 FROM issue_attachments WHERE id = ?", (att_id,)
+            ).fetchone():
+                att_id = _generate_attachment_id()
+                storage_name = _safe_storage_filename(att_id, clean_filename)
+                target_path = self._resolve_attachment_path(storage_name)
+                tmp_path = target_path.with_suffix(
+                    f"{target_path.suffix}.tmp-{uuid.uuid4().hex[:8]}"
+                )
+
+            try:
+                with open(tmp_path, "wb") as handle:
+                    handle.write(data)
+                try:
+                    os.chmod(str(tmp_path), 0o600)
+                except OSError:
+                    pass
+                os.replace(tmp_path, target_path)
+            except Exception:
+                try:
+                    tmp_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO issue_attachments (
+                        id, issue_id, filename, mime_type, size_bytes,
+                        storage_path, sha256, is_image, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        att_id,
+                        clean_issue_id,
+                        clean_filename,
+                        clean_mime,
+                        len(data),
+                        storage_name,
+                        sha256,
+                        is_image,
+                        now,
+                    ),
+                )
+            except Exception:
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
+
+            row = conn.execute(
+                "SELECT * FROM issue_attachments WHERE id = ?", (att_id,)
+            ).fetchone()
+            assert row is not None
+            return self._row_to_attachment(row)
+
+    def get_attachment(self, attachment_id: str) -> Optional[dict[str, Any]]:
+        """Return attachment metadata dict by ID, or None if not found."""
+        att_id = _validate_attachment_id(attachment_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM issue_attachments WHERE id = ?", (att_id,)
+            ).fetchone()
+            return self._row_to_attachment(row) if row is not None else None
+
+    def read_attachment_bytes(
+        self, attachment_id: str
+    ) -> Optional[tuple[dict[str, Any], bytes]]:
+        """Return (metadata, raw_bytes) for an attachment, or None if missing."""
+        att_id = _validate_attachment_id(attachment_id)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM issue_attachments WHERE id = ?", (att_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            meta = self._row_to_attachment(row)
+            storage_path = row["storage_path"]
+        target_path = self._resolve_attachment_path(storage_path)
+        if not target_path.is_file():
+            return None
+        return meta, target_path.read_bytes()
+
+    def list_attachments(self, issue_id: str) -> list[dict[str, Any]]:
+        """Return all attachments linked to an issue, oldest first."""
+        clean_issue_id = _normalize_required_text(issue_id, "issue_id")
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM issue_attachments
+                WHERE issue_id = ?
+                ORDER BY created_at ASC, id ASC
+                """,
+                (clean_issue_id,),
+            ).fetchall()
+            return [self._row_to_attachment(row) for row in rows]
+
+    def link_attachments(
+        self, issue_id: str, attachment_ids: Iterable[str]
+    ) -> list[dict[str, Any]]:
+        """Atomically link draft attachments to an existing issue."""
+        clean_issue_id = _normalize_required_text(issue_id, "issue_id")
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return self._link_attachments_in_txn(conn, clean_issue_id, attachment_ids)
+
+    def delete_attachment(self, attachment_id: str) -> bool:
+        """Delete an attachment row and its backing file on disk."""
+        att_id = _validate_attachment_id(attachment_id)
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT storage_path FROM issue_attachments WHERE id = ?", (att_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            storage_path = row["storage_path"]
+            conn.execute("DELETE FROM issue_attachments WHERE id = ?", (att_id,))
+        try:
+            target_path = self._resolve_attachment_path(storage_path)
+            target_path.unlink(missing_ok=True)
+        except (InvalidIssueValueError, OSError):
+            pass
+        return True
 
     @staticmethod
     def _row_to_revision(row: sqlite3.Row) -> dict[str, Any]:
@@ -543,6 +1027,9 @@ class IssueLedgerStore:
         source_session_id: str = "",
         evidence_refs: Optional[Iterable[str] | str] = None,
         tags: Optional[Iterable[str] | str] = None,
+        quotes: Optional[Iterable[dict[str, Any]]] = None,
+        session_refs: Optional[Iterable[str | dict[str, Any]]] = None,
+        attachment_ids: Optional[Iterable[str]] = None,
         dedup_key: Optional[str] = None,
         deduplicate: bool = True,
         council_verdict: Any = "",
@@ -565,6 +1052,8 @@ class IssueLedgerStore:
         clean_source_session_id = _normalize_text(source_session_id, "source_session_id")
         clean_evidence_refs = _normalize_string_list(evidence_refs, "evidence_refs")
         clean_tags = _normalize_string_list(tags, "tags")
+        clean_quotes = _normalize_quotes(quotes)
+        clean_session_refs = _normalize_session_refs(session_refs)
         clean_council_verdict = _normalize_verdict(council_verdict)
         clean_triage_notes = _normalize_text(triage_notes, "triage_notes")
         clean_promoted_task_id = _normalize_text(promoted_task_id, "promoted_task_id")
@@ -602,7 +1091,7 @@ class IssueLedgerStore:
                     (fingerprint, *DEDUPE_ACTIVE_STATUSES),
                 ).fetchone()
                 if existing_row is not None:
-                    return self._bump_existing_issue(
+                    bumped = self._bump_existing_issue(
                         conn,
                         existing_row,
                         now=now,
@@ -614,11 +1103,26 @@ class IssueLedgerStore:
                         source_session_id=clean_source_session_id,
                         evidence_refs=clean_evidence_refs,
                         tags=clean_tags,
+                        quotes=clean_quotes,
+                        session_refs=clean_session_refs,
                         council_verdict=clean_council_verdict,
                         triage_notes=clean_triage_notes,
                         actor=actor,
                         reason=reason,
                     )
+                    if attachment_ids is not None:
+                        linked = self._link_attachments_in_txn(
+                            conn, bumped["id"], attachment_ids
+                        )
+                        if linked:
+                            bumped["attachments"] = linked
+                    else:
+                        linked = self._fetch_attachments_map(conn, [bumped["id"]]).get(
+                            bumped["id"]
+                        )
+                        if linked:
+                            bumped["attachments"] = linked
+                    return bumped
 
             if clean_issue_id is not None:
                 if conn.execute(
@@ -641,9 +1145,10 @@ class IssueLedgerStore:
                     id, title, summary, details, proposed_fix, why_it_matters,
                     category, urgency, status, project, task_category,
                     source_agent, source_session_id, evidence_refs, tags,
+                    quotes_json, session_refs_json,
                     occurrence_count, council_verdict, triage_notes, promoted_task_id,
                     dedup_key, version, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 1, ?, ?)
                 """,
                 (
                     new_id,
@@ -661,6 +1166,8 @@ class IssueLedgerStore:
                     clean_source_session_id,
                     _encode_json_value(clean_evidence_refs, "evidence_refs"),
                     _encode_json_value(clean_tags, "tags"),
+                    _encode_json_value(clean_quotes, "quotes"),
+                    _encode_json_value(clean_session_refs, "session_refs"),
                     _encode_json_value(clean_council_verdict, "council_verdict"),
                     clean_triage_notes,
                     clean_promoted_task_id,
@@ -680,6 +1187,10 @@ class IssueLedgerStore:
                 self._initial_changes(issue),
                 issue,
             )
+            if attachment_ids is not None:
+                linked = self._link_attachments_in_txn(conn, new_id, attachment_ids)
+                if linked:
+                    issue["attachments"] = linked
             return issue
 
     create_issue = log_issue
@@ -698,6 +1209,8 @@ class IssueLedgerStore:
         source_session_id: str,
         evidence_refs: list[str],
         tags: list[str],
+        quotes: list[dict[str, str]],
+        session_refs: list[str | dict[str, str]],
         council_verdict: Any,
         triage_notes: str,
         actor: str,
@@ -708,6 +1221,16 @@ class IssueLedgerStore:
         updated["occurrence_count"] = current["occurrence_count"] + 1
         updated["evidence_refs"] = _merge_lists(current["evidence_refs"], evidence_refs)
         updated["tags"] = _merge_lists(current["tags"], tags)
+        if quotes:
+            merged_quotes = list(current["quotes"])
+            seen_quotes = {json.dumps(q, sort_keys=True) for q in merged_quotes}
+            for q in quotes:
+                key = json.dumps(q, sort_keys=True)
+                if key not in seen_quotes:
+                    seen_quotes.add(key)
+                    merged_quotes.append(q)
+            updated["quotes"] = merged_quotes
+        updated["session_refs"] = _merge_session_refs(current["session_refs"], session_refs)
 
         for field_name, new_value in (
             ("summary", summary),
@@ -731,7 +1254,9 @@ class IssueLedgerStore:
         updated["version"] = next_version
         updated["updated_at"] = now
 
-        assign_clause = ", ".join(f"{field_name} = ?" for field_name in changes)
+        assign_clause = ", ".join(
+            f"{_db_column(field_name)} = ?" for field_name in changes
+        )
         params = [self._db_value(field_name, updated[field_name]) for field_name in changes]
         params.extend([next_version, now, current["id"]])
         conn.execute(
@@ -757,7 +1282,13 @@ class IssueLedgerStore:
             row = conn.execute(
                 "SELECT * FROM issues WHERE id = ?", (issue_id,)
             ).fetchone()
-            return self._row_to_issue(row) if row is not None else None
+            if row is None:
+                return None
+            issue = self._row_to_issue(row)
+            attachments = self._fetch_attachments_map(conn, [issue_id]).get(issue_id)
+            if attachments:
+                issue["attachments"] = attachments
+            return issue
 
     def _update_issue_in_txn(
         self,
@@ -778,6 +1309,8 @@ class IssueLedgerStore:
         source_session_id: str | _UnsetType = _UNSET,
         evidence_refs: Iterable[str] | str | _UnsetType = _UNSET,
         tags: Iterable[str] | str | _UnsetType = _UNSET,
+        quotes: Iterable[dict[str, Any]] | _UnsetType = _UNSET,
+        session_refs: Iterable[str | dict[str, Any]] | _UnsetType = _UNSET,
         occurrence_count: int | _UnsetType = _UNSET,
         council_verdict: Any = _UNSET,
         triage_notes: str | _UnsetType = _UNSET,
@@ -832,6 +1365,10 @@ class IssueLedgerStore:
             )
         if not isinstance(tags, _UnsetType):
             proposed["tags"] = _normalize_string_list(tags, "tags")
+        if not isinstance(quotes, _UnsetType):
+            proposed["quotes"] = _normalize_quotes(quotes)
+        if not isinstance(session_refs, _UnsetType):
+            proposed["session_refs"] = _normalize_session_refs(session_refs)
         if not isinstance(occurrence_count, _UnsetType):
             proposed["occurrence_count"] = _normalize_occurrence_count(
                 occurrence_count
@@ -881,7 +1418,7 @@ class IssueLedgerStore:
 
         next_version = current["version"] + 1
         assign_clause = ", ".join(
-            f"{field_name} = ?" for field_name in values_to_update
+            f"{_db_column(field_name)} = ?" for field_name in values_to_update
         )
         params = [
             self._db_value(field_name, value)
@@ -922,6 +1459,8 @@ class IssueLedgerStore:
         source_session_id: str | _UnsetType = _UNSET,
         evidence_refs: Iterable[str] | str | _UnsetType = _UNSET,
         tags: Iterable[str] | str | _UnsetType = _UNSET,
+        quotes: Iterable[dict[str, Any]] | _UnsetType = _UNSET,
+        session_refs: Iterable[str | dict[str, Any]] | _UnsetType = _UNSET,
         occurrence_count: int | _UnsetType = _UNSET,
         council_verdict: Any = _UNSET,
         triage_notes: str | _UnsetType = _UNSET,
@@ -969,6 +1508,8 @@ class IssueLedgerStore:
                 source_session_id=source_session_id,
                 evidence_refs=evidence_refs,
                 tags=tags,
+                quotes=quotes,
+                session_refs=session_refs,
                 occurrence_count=occurrence_count,
                 council_verdict=council_verdict,
                 triage_notes=triage_notes,
@@ -1216,6 +1757,13 @@ class IssueLedgerStore:
                 self._row_to_issue(row)
                 for row in conn.execute(sql, params).fetchall()
             ]
+            attachments_map = self._fetch_attachments_map(
+                conn, [issue["id"] for issue in issues]
+            )
+            for issue in issues:
+                linked = attachments_map.get(issue["id"])
+                if linked:
+                    issue["attachments"] = linked
 
         clean_project = (
             _normalize_text(project, "project") if project is not None else ""
