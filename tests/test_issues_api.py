@@ -106,7 +106,7 @@ def test_create_get_and_deduplicate_issues(tmp_path: Path):
         assert status == 201
         assert body["ok"] is True
         assert headers["Access-Control-Allow-Origin"] == "http://localhost:1420"
-        assert headers["Access-Control-Allow-Methods"] == "GET, POST, PATCH, OPTIONS"
+        assert headers["Access-Control-Allow-Methods"] == "GET, POST, PATCH, DELETE, OPTIONS"
 
         created = body["issue"]
         issue_id = created["id"]
@@ -479,7 +479,7 @@ def test_reject_reserved_and_invalid_explicit_issue_ids(tmp_path: Path):
         )
         with urlopen(req) as resp:
             assert resp.status == 204
-            assert resp.headers["Access-Control-Allow-Methods"] == "GET, POST, PATCH, OPTIONS"
+            assert resp.headers["Access-Control-Allow-Methods"] == "GET, POST, PATCH, DELETE, OPTIONS"
 
         # Aggregate stats route remains intact and empty
         status, stats, _ = _request_json("GET", f"{base_url}/api/issues/stats")
@@ -539,7 +539,7 @@ def test_issue_routes_return_json_500_on_storage_failure(tmp_path: Path):
             assert status == 500
             assert body["ok"] is False
             assert body["error"] == "internal_error"
-            assert headers["Access-Control-Allow-Methods"] == "GET, POST, PATCH, OPTIONS"
+            assert headers["Access-Control-Allow-Methods"] == "GET, POST, PATCH, DELETE, OPTIONS"
     finally:
         server.shutdown()
         server.server_close()
